@@ -32,7 +32,10 @@
 
 - **与浏览器同路径探测**：自动读取 Windows 注册表代理或 macOS `scutil --proxy` 代理设置，所有网络探测走与浏览器相同的系统代理链路；WebRTC、Canvas/WebGL 及 JS 时区/语言由内置 WebView 直接采集。
 - **不合格才修改，合格零打扰**：只针对有风险且可本机修复的项目提供操作按钮，对出口 IP 线路和正常的硬件指纹仅给出建议，不破坏原有环境。
-- **Clash Verge Rev 原生防泄露联动**：自动识别本机 Clash Verge Rev 配置目录，支持将 `dns_config.yaml` 与运行时 `clash-verge.yaml` 的 DNS 覆写设为海外 DoH（`1.1.1.1` / `8.8.8.8` / `9.9.9.9`）+ `fake-ip` + `respect-rules: true`，并通过命名管道（Windows）或 Unix Socket（macOS）实时热重载 Mihomo 内核；未检测到 Clash Verge 时自动回退到修改系统网卡 DNS。
+- **Clash Verge Rev / v2rayN 原生防泄露联动**：
+  - **Clash Verge Rev**：自动识别配置目录，将 `dns_config.yaml` 与运行时 `clash-verge.yaml` 的 DNS 覆写设为海外 DoH（`1.1.1.1` / `8.8.8.8` / `9.9.9.9`）+ `fake-ip` + `respect-rules: true`，并通过命名管道（Windows）或 Unix Socket（macOS）实时热重载 Mihomo 内核。
+  - **v2rayN**：自动定位正在运行的绿色版或默认配置目录中的 `guiConfigs/guiNConfig.json`，备份后将 `SimpleDNSItem` 的 `RemoteDNS` 设为所选海外 DoH 并开启 `FakeIP`，随后自动重启 `v2rayN` 使配置生效（恢复时同样自动重启还原）。
+  - 未检测到上述代理客户端时自动回退到修改系统网卡 DNS。
 - **完整快照与无损恢复**：
   - 首次修改某项配置时将原始状态写入用户配置目录下的 `claude-check/backup.json`（权限 `0600`），重复修改不会覆盖原始快照。
   - Windows 修改语言时同步备份并完整还原 `HKCU\Control Panel\International` 区域格式键值（含短日期/长日期/时间格式）及语言列表跟随开关，并发送 `WM_SETTINGCHANGE` 通知系统刷新，避免恢复后日期格式错乱。
@@ -48,7 +51,7 @@
 | 检测项 | 权重 | 风险判定逻辑 | 是否支持自动修改 | 恢复能力 |
 | --- | --- | --- | --- | --- |
 | **出口 IP 类型** | 20 | 区分住宅/移动 IP（满分）、已知云厂商/机房 ASN 或代理标记（中风险 10 分）、直连大陆 IP（高风险 0 分） | 不支持（需更换代理线路） | — |
-| **DNS 泄露** | 25 | 随机 32 位域名 EDNS 探测：DNS 出口位于国内为高风险（0 分），与出口国家不一致为中风险（12 分），一致为合格（25 分） | 支持（Clash Verge 热重载海外 DoH / 系统网卡 DNS） | 完整恢复原配置文件或网卡 DNS/DHCP |
+| **DNS 泄露** | 25 | 随机 32 位域名 EDNS 探测：DNS 出口位于国内为高风险（0 分），与出口国家不一致为中风险（12 分），一致为合格（25 分） | 支持（Clash Verge / v2rayN 海外 DoH / 系统网卡 DNS） | 完整恢复原配置文件或网卡 DNS/DHCP |
 | **时区** | 20 | 比对系统时区与出口 IP 所在 IANA 时区偏移；一致即合格（20 分），不一致为高风险（0 分） | 支持（切换系统时区并关闭自动时区） | 恢复原时区与自动时区开关状态 |
 | **语言** | 15 | 检查系统首选语言与出口 IP 国家期望语言前缀是否一致；一致即合格（15 分），否则中风险（5 分） | 支持（调整首选语言、区域格式与家庭位置） | 恢复原语言顺序、区域格式、日期格式与位置 |
 | **WebRTC** | 10 | 通过 STUN 检测是否暴露与出口 IP 不同的公网地址 | 不支持（建议开启 TUN 模式或禁用浏览器 WebRTC） | — |
@@ -139,6 +142,9 @@ claude-check/
 ├── clash_verge.go                # Clash Verge Rev 配置识别、DNS 覆写、热重载与还原
 ├── clash_ipc_windows.go          # Windows 命名管道 Mihomo 控制器通信
 ├── clash_ipc_darwin.go           # macOS Unix Socket Mihomo 控制器通信
+├── v2rayn.go                     # v2rayN 配置解析、DNS 覆写与还原逻辑
+├── v2rayn_windows.go             # Windows v2rayN 进程识别与启停管理
+├── v2rayn_darwin.go              # macOS v2rayN 进程识别与启停管理
 ├── sys_windows.go                # Windows 系统检测、注册表区域格式与 UAC 提权实现
 ├── sys_darwin.go                 # macOS 系统检测、osascript 提权与 defaults/networksetup 实现
 ├── sys_darwin_parse.go           # macOS 命令行输出纯 Go 解析器
@@ -152,4 +158,4 @@ claude-check/
 ## 注意事项
 
 1. **浏览器生效时机**：修改系统**时区**或**语言**后，已打开的 Chrome / Edge 等浏览器窗口不会立即刷新内存中的缓存，需要**完全关闭并重启浏览器**后新窗口才会读取到最新时区；若浏览器内部单独指定过语言排序，也请在浏览器语言设置中同步调整。
-2. **其他代理客户端**：当前对 **Clash Verge Rev** 支持自动修改 DNS 覆写与热重载；若使用其他闭源代理客户端，修改系统网卡 DNS 可能不会覆盖客户端内部的远程 DNS 策略，需在对应代理软件中手动开启 TUN + Fake-IP 与海外 DoH 解析。
+2. **其他代理客户端**：当前对 **Clash Verge Rev** 与 **v2rayN** 支持自动修改配置并热重载/重启生效；若使用其他闭源代理客户端，修改系统网卡 DNS 可能不会覆盖客户端内部的远程 DNS 策略，需在对应代理软件中手动开启 TUN + Fake-IP 与海外 DoH 解析。

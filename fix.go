@@ -15,6 +15,7 @@ const errNeedAdmin = "NEED_ADMIN"
 type DNSBackup struct {
 	Adapters   []adapterDNS      `json:"adapters,omitempty"`
 	ClashVerge *ClashVergeBackup `json:"clashVerge,omitempty"`
+	V2rayN     *V2rayNBackup     `json:"v2rayN,omitempty"`
 }
 
 type TZBackup struct {
@@ -98,8 +99,46 @@ func splitServers(s string) []string {
 
 // ---------- DNS ----------
 
+func selectProxyClient(proxyHost, clashDir string, clashRunning bool, v2 *v2rayNEnv) string {
+	hasClash := clashDir != ""
+	hasV2 := v2 != nil
+	switch {
+	case hasClash && !hasV2:
+		return "clash-verge"
+	case hasV2 && !hasClash:
+		return "v2rayn"
+	case hasClash && hasV2:
+		if v2.Running && !clashRunning {
+			return "v2rayn"
+		}
+		if clashRunning && !v2.Running {
+			return "clash-verge"
+		}
+		if strings.HasSuffix(proxyHost, ":10808") || strings.HasSuffix(proxyHost, ":10809") {
+			return "v2rayn"
+		}
+		return "clash-verge"
+	default:
+		return ""
+	}
+}
+
+func detectActiveProxyClient(proxyHost string) (string, string, *v2rayNEnv) {
+	clashDir := detectClashVergeFn()
+	v2 := detectV2rayNFn()
+	clashRunning := clashDir != "" && isClashRunningFn(clashDir)
+	return selectProxyClient(proxyHost, clashDir, clashRunning, v2), clashDir, v2
+}
+
 func fixDNS(preset string) (string, error) {
-	if dir := detectClashVergeDir(); dir != "" {
+	_, proxyHost := systemProxy()
+	kind, dir, v2 := detectActiveProxyClient(proxyHost)
+	label := clashDNSPresetLabels[preset]
+	if label == "" {
+		label = clashDNSPresetLabels["cloudflare"]
+	}
+
+	if kind == "clash-verge" {
 		b := loadBackup()
 		hadDNS := b.DNS != nil
 		hadClash := b.DNS != nil && b.DNS.ClashVerge != nil
@@ -131,14 +170,34 @@ func fixDNS(preset string) (string, error) {
 			}
 			return "", err
 		}
-		label := clashDNSPresetLabels[preset]
-		if label == "" {
-			label = clashDNSPresetLabels["cloudflare"]
-		}
 		if reloaded {
 			return fmt.Sprintf("已将 Clash Verge DNS 覆写设为 %s（DoH + Fake-IP + 尊重规则）并热重载生效", label), nil
 		}
 		return fmt.Sprintf("已写入 Clash Verge DNS 覆写（%s）；未检测到运行中的内核，请重启 Clash Verge 后重新检测", label), nil
+	}
+
+	if kind == "v2rayn" {
+		b := loadBackup()
+		hadDNS := b.DNS != nil
+		hadV2 := b.DNS != nil && b.DNS.V2rayN != nil
+		v2Bk, restarted, err := applyV2rayNWithBackup(v2, preset, !hadV2)
+		if err != nil {
+			return "", err
+		}
+		if !hadV2 {
+			if !hadDNS {
+				b.DNS, b.DNSAt = &DNSBackup{}, now()
+			}
+			b.DNS.V2rayN = v2Bk
+			if err := saveBackup(b); err != nil {
+				_, _ = restoreV2rayNBackup(v2Bk)
+				return "", fmt.Errorf("保存备份失败: %w", err)
+			}
+		}
+		if restarted {
+			return fmt.Sprintf("已将 v2rayN 远程 DNS 设为 %s（DoH + FakeIP）并自动重启生效", label), nil
+		}
+		return fmt.Sprintf("已将 v2rayN 远程 DNS 设为 %s（DoH + FakeIP）；请启动 v2rayN 后重新检测", label), nil
 	}
 
 	if needAdminRelaunch() {
@@ -182,6 +241,11 @@ func restoreDNS(b *Backup) error {
 	}
 	if b.DNS.ClashVerge != nil {
 		if _, err := restoreClashVergeBackup(b.DNS.ClashVerge); err != nil {
+			return err
+		}
+	}
+	if b.DNS.V2rayN != nil {
+		if _, err := restoreV2rayNBackup(b.DNS.V2rayN); err != nil {
 			return err
 		}
 	}

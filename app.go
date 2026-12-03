@@ -116,6 +116,9 @@ func (a *App) GetBackupInfo() BackupInfo {
 		if b.DNS.ClashVerge != nil {
 			parts = append(parts, "Clash Verge：原始 DNS 覆写配置")
 		}
+		if b.DNS.V2rayN != nil {
+			parts = append(parts, "v2rayN：原始 guiNConfig.json DNS 配置")
+		}
 		for _, ad := range b.DNS.Adapters {
 			v := strings.Join(ad.Current, ", ")
 			if ad.Static4 == "" && ad.Static6 == "" {

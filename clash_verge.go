@@ -38,6 +38,26 @@ var clashBackupFiles = []string{
 	"clash-verge.yaml",
 }
 
+var (
+	detectClashVergeFn = detectClashVergeDir
+	isClashRunningFn   = isClashVergeRunning
+)
+
+func isClashVergeRunning(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	var pipeHint, unixHint, tcpAddr string
+	if data, err := os.ReadFile(filepath.Join(dir, "clash-verge.yaml")); err == nil {
+		s := string(data)
+		pipeHint = extractYAMLScalar(s, "external-controller-pipe")
+		unixHint = extractYAMLScalar(s, "external-controller-unix")
+		tcpAddr = extractYAMLScalar(s, "external-controller")
+	}
+	_, _, activeEndpoint, err := dialMihomoController(pipeHint, unixHint, tcpAddr)
+	return err == nil && (activeEndpoint != "" || tcpAddr != "")
+}
+
 func detectClashVergeDir() string {
 	cfgDir, err := os.UserConfigDir()
 	if err != nil {

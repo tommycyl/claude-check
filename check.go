@@ -318,7 +318,7 @@ func (a *App) runCheck(p ClientProbe) *Report {
 	bk := loadBackup()
 	items := []CheckItem{
 		evalIP(ip, ipErr),
-		evalDNS(ip, leak, leakErr, adapters),
+		evalDNS(ip, leak, leakErr, adapters, c.proxy),
 		evalTZ(ip, tz, tzErr, p),
 		evalLang(ip, lang, langErr, p),
 		evalWebRTC(ip, p),
@@ -398,11 +398,15 @@ func evalIP(ip *IPInfo, err error) CheckItem {
 	return it
 }
 
-func evalDNS(ip *IPInfo, leak *dnsLeak, err error, adapters []adapterDNS) CheckItem {
+func evalDNS(ip *IPInfo, leak *dnsLeak, err error, adapters []adapterDNS, proxyHost string) CheckItem {
 	const max = 25
 	var local []KV
-	if detectClashVergeDir() != "" {
+	kind, _, _ := detectActiveProxyClient(proxyHost)
+	switch kind {
+	case "clash-verge":
 		local = append(local, KV{"代理客户端", "Clash Verge Rev（点击修改将直接更新 DNS 覆写）"})
+	case "v2rayn":
+		local = append(local, KV{"代理客户端", "v2rayN（点击修改将更新 guiNConfig.json 并重启生效）"})
 	}
 	for _, a := range adapters {
 		v := strings.Join(a.Current, ", ")
