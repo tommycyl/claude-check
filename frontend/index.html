@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>环境检测</title>
+</head>
+<body>
+<div id="app">
+    <aside class="panel">
+        <div class="brand">ENV/CHECK</div>
+
+        <div class="gauge" id="gauge">
+            <svg viewBox="0 0 200 200">
+                <circle class="track" cx="100" cy="100" r="84"/>
+                <circle class="arc" id="arc" cx="100" cy="100" r="84"/>
+                <g id="ticks"></g>
+            </svg>
+            <div class="gauge-val">
+                <span id="score">--</span>
+                <small id="grade">未检测</small>
+            </div>
+        </div>
+
+        <dl class="ipcard" id="ipcard"></dl>
+
+        <div class="actions">
+            <button class="btn primary" id="btnCheck">开始检测</button>
+            <button class="btn ghost" id="btnRestoreAll" disabled>一键恢复</button>
+            <button class="btn ghost hidden" id="btnAdmin">以管理员身份重启</button>
+        </div>
+
+        <div class="backup hidden" id="backup"></div>
+    </aside>
+
+    <main class="board">
+        <header class="board-head">
+            <span>检测项</span><span>当前状态</span><span>风险</span><span>原因</span><span></span>
+        </header>
+        <section id="rows"></section>
+        <footer class="foot" id="foot"></footer>
+    </main>
+</div>
+<div class="toast" id="toast"></div>
+<script src="./src/main.js" type="module"></script>
+</body>
+</html>

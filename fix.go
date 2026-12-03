@@ -1,0 +1,282 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const errNeedAdmin = "NEED_ADMIN"
+
+type DNSBackup struct {
+	Adapters   []adapterDNS      `json:"adapters,omitempty"`
+	ClashVerge *ClashVergeBackup `json:"clashVerge,omitempty"`
+}
+
+type TZBackup struct {
+	ID        string `json:"id"`
+	AutoStart int    `json:"autoStart"`
+}
+
+type LangBackup struct {
+	Tags          []string          `json:"tags"`
+	Culture       string            `json:"culture"`
+	Geo           int               `json:"geo"`
+	CultureOptOut *bool             `json:"cultureOptOut,omitempty"`
+	Intl          map[string]string `json:"intl,omitempty"`
+}
+
+// Backup 只记录“第一次修改前”的原始配置，重复修复不会覆盖
+type Backup struct {
+	DNS      *DNSBackup  `json:"dns,omitempty"`
+	DNSAt    string      `json:"dnsAt,omitempty"`
+	Timezone *TZBackup   `json:"timezone,omitempty"`
+	TZAt     string      `json:"tzAt,omitempty"`
+	Language *LangBackup `json:"language,omitempty"`
+	LangAt   string      `json:"langAt,omitempty"`
+}
+
+func (b *Backup) empty() bool {
+	return b.DNS == nil && b.Timezone == nil && b.Language == nil
+}
+
+func backupPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "claude-check", "backup.json")
+}
+
+func loadBackup() *Backup {
+	b := &Backup{}
+	data, err := os.ReadFile(backupPath())
+	if err == nil {
+		_ = json.Unmarshal(data, b)
+	}
+	return b
+}
+
+func saveBackup(b *Backup) error {
+	p := backupPath()
+	if b.empty() {
+		err := os.Remove(p)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(b, "", "  ")
+	return os.WriteFile(p, data, 0o600)
+}
+
+func now() string { return time.Now().Format("2006-01-02 15:04:05") }
+
+var dnsPresets = map[string][]string{
+	"cloudflare": {"1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"},
+	"google":     {"8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"},
+	"quad9":      {"9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"},
+}
+
+func splitServers(s string) []string {
+	f := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
+	var out []string
+	for _, x := range f {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// ---------- DNS ----------
+
+func fixDNS(preset string) (string, error) {
+	if dir := detectClashVergeDir(); dir != "" {
+		b := loadBackup()
+		hadDNS := b.DNS != nil
+		hadClash := b.DNS != nil && b.DNS.ClashVerge != nil
+		var cvBk *ClashVergeBackup
+		if !hadClash {
+			var err error
+			cvBk, err = backupClashVerge(dir)
+			if err != nil {
+				return "", err
+			}
+			if !hadDNS {
+				b.DNS, b.DNSAt = &DNSBackup{}, now()
+			}
+			b.DNS.ClashVerge = cvBk
+			if err := saveBackup(b); err != nil {
+				return "", fmt.Errorf("保存备份失败: %w", err)
+			}
+		}
+		reloaded, err := applyClashVergeDNS(dir, preset)
+		if err != nil {
+			if !hadClash {
+				_, _ = restoreClashVergeBackup(cvBk)
+				if !hadDNS {
+					b.DNS, b.DNSAt = nil, ""
+				} else {
+					b.DNS.ClashVerge = nil
+				}
+				_ = saveBackup(b)
+			}
+			return "", err
+		}
+		label := clashDNSPresetLabels[preset]
+		if label == "" {
+			label = clashDNSPresetLabels["cloudflare"]
+		}
+		if reloaded {
+			return fmt.Sprintf("已将 Clash Verge DNS 覆写设为 %s（DoH + Fake-IP + 尊重规则）并热重载生效", label), nil
+		}
+		return fmt.Sprintf("已写入 Clash Verge DNS 覆写（%s）；未检测到运行中的内核，请重启 Clash Verge 后重新检测", label), nil
+	}
+
+	if needAdminRelaunch() {
+		return "", errors.New(errNeedAdmin)
+	}
+	servers, ok := dnsPresets[preset]
+	if !ok {
+		servers = dnsPresets["cloudflare"]
+	}
+	adapters, err := getAdapterDNS()
+	if err != nil {
+		return "", err
+	}
+	if len(adapters) == 0 {
+		return "", errors.New("没有找到已连接的网络接口")
+	}
+	b := loadBackup()
+	created := b.DNS == nil
+	if created {
+		b.DNS, b.DNSAt = &DNSBackup{Adapters: adapters}, now()
+		if err := saveBackup(b); err != nil {
+			return "", fmt.Errorf("保存备份失败: %w", err)
+		}
+	}
+	if err := applyDNS(adapters, servers); err != nil {
+		if created {
+			b.DNS, b.DNSAt = nil, ""
+			_ = saveBackup(b)
+		}
+		return "", err
+	}
+	return fmt.Sprintf("已将 %d 个网络接口的 DNS 改为 %s", len(adapters), strings.Join(servers[:2], " / ")), nil
+}
+
+func restoreDNS(b *Backup) error {
+	if b.DNS == nil {
+		return nil
+	}
+	if len(b.DNS.Adapters) > 0 && needAdminRelaunch() {
+		return errors.New(errNeedAdmin)
+	}
+	if b.DNS.ClashVerge != nil {
+		if _, err := restoreClashVergeBackup(b.DNS.ClashVerge); err != nil {
+			return err
+		}
+	}
+	if len(b.DNS.Adapters) > 0 {
+		if err := applyRestoreDNS(b.DNS.Adapters); err != nil {
+			return err
+		}
+	}
+	b.DNS, b.DNSAt = nil, ""
+	return nil
+}
+
+// ---------- 时区 ----------
+
+func fixTimezone(ip *IPInfo) (string, error) {
+	if ip == nil || ip.Timezone == "" {
+		return "", errors.New("请先完成检测，获取出口IP所在时区")
+	}
+	cur, err := getTzState()
+	if err != nil {
+		return "", err
+	}
+	b := loadBackup()
+	created := b.Timezone == nil
+	if created {
+		b.Timezone, b.TZAt = &TZBackup{ID: cur.ID, AutoStart: tzAutoStart()}, now()
+		if err := saveBackup(b); err != nil {
+			return "", fmt.Errorf("保存备份失败: %w", err)
+		}
+	}
+	msg, err := applyTimezone(ip.Timezone)
+	if err != nil {
+		if created {
+			b.Timezone, b.TZAt = nil, ""
+			_ = saveBackup(b)
+		}
+		return "", err
+	}
+	return msg, nil
+}
+
+func restoreTimezone(b *Backup) error {
+	if b.Timezone == nil {
+		return nil
+	}
+	if err := applyRestoreTimezone(b.Timezone); err != nil {
+		return err
+	}
+	b.Timezone, b.TZAt = nil, ""
+	return nil
+}
+
+// ---------- 语言 ----------
+
+func fixLanguage(ip *IPInfo) (string, error) {
+	if ip == nil {
+		return "", errors.New("请先完成检测，获取出口IP所在国家")
+	}
+	exp := expectedLocale(ip.CountryCode)
+	cur, err := getLangState()
+	if err != nil {
+		return "", err
+	}
+	b := loadBackup()
+	created := b.Language == nil
+	if created {
+		b.Language, b.LangAt = &LangBackup{
+			Tags:          cur.Tags,
+			Culture:       cur.Culture,
+			Geo:           cur.Geo,
+			CultureOptOut: cur.CultureOptOut,
+			Intl:          cur.Intl,
+		}, now()
+		if err := saveBackup(b); err != nil {
+			return "", fmt.Errorf("保存备份失败: %w", err)
+		}
+	}
+	msg, err := applyLanguage(exp, cur)
+	if err != nil {
+		if created {
+			b.Language, b.LangAt = nil, ""
+			_ = saveBackup(b)
+		}
+		return "", err
+	}
+	return msg, nil
+}
+
+func restoreLanguage(b *Backup) error {
+	if b.Language == nil {
+		return nil
+	}
+	if err := applyRestoreLanguage(b.Language); err != nil {
+		return err
+	}
+	b.Language, b.LangAt = nil, ""
+	return nil
+}
