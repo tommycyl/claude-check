@@ -39,3 +39,41 @@
   ```bash
   xattr -cr /Applications/claude-check.app
   ```
+
+---
+
+## 本地开发
+
+### 环境要求
+- **Go** `1.26+`
+- **Node.js** `22+` 与 **npm**
+- **Wails CLI** `v2.17.1`：
+  ```bash
+  go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+  ```
+- Windows 需系统内置 **WebView2 Runtime**（Windows 10/11 通常已自带）；macOS 需安装 Xcode Command Line Tools。
+
+### 常用命令
+
+```bash
+# 克隆仓库
+git clone https://github.com/tommycyl/claude-check.git
+cd claude-check
+
+# 启动带热重载的开发模式
+wails dev
+
+# 运行全部单元测试
+go test -v ./...
+
+# 打包构建可执行文件（Windows 输出至 build/bin/claude-check.exe）
+wails build -clean
+```
+
+---
+
+## 感谢支持
+
+如果这个小工具对你有帮助，欢迎点一个 **Star** ⭐ 支持一下！  
+使用过程中遇到问题或有适配新代理客户端的建议，也欢迎随时提交 [Issue](https://github.com/tommycyl/claude-check/issues) 或 Pull Request。
+
