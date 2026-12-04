@@ -532,20 +532,35 @@ func evalLang(ip *IPInfo, ls *langState, err error, p ClientProbe) CheckItem {
 		{"navigator.languages", strings.Join(p.Languages, ", ")},
 		{"期望首选", exp.Tag},
 	}
+	var badBrowsers []string
+	for _, bl := range detectBrowserLangsFn() {
+		v := bl.Primary
+		if v == "" {
+			v = "跟随系统"
+		} else if langPrefix(v) != langPrefix(exp.Tag) {
+			badBrowsers = append(badBrowsers, bl.Name)
+		}
+		it.Details = append(it.Details, KV{"浏览器 · " + bl.Name, v})
+	}
 	sysOK := langPrefix(primary) == langPrefix(exp.Tag)
 	jsOK := jsLang == "" || langPrefix(jsLang) == langPrefix(exp.Tag)
-	if sysOK {
+	if sysOK && len(badBrowsers) == 0 {
 		it.Status, it.Risk, it.Score = "pass", "低", max
 		it.Current = fmt.Sprintf("%s 排第一", primary)
 		it.Reason = "—"
 		if !jsOK {
-			it.Reason = "系统已一致；Chrome/Edge 若单独设置过语言请同步调整并重启"
+			it.Reason = "系统与常用浏览器已一致；内置窗口重启后同步"
 		}
 		return it
 	}
 	it.Status, it.Risk, it.Score, it.Fixable = "warn", "中", 5, true
+	if sysOK && len(badBrowsers) > 0 {
+		it.Current = strings.Join(badBrowsers, " / ") + " 仍为非目标语言"
+		it.Reason = "点击修改可同步调整 Chrome / Edge / Safari 语言配置"
+		return it
+	}
 	it.Current = fmt.Sprintf("%s 排第一", primary)
-	it.Reason = "请求头 Accept-Language 和 navigator.language 都会带上"
+	it.Reason = "请求头 Accept-Language 与浏览器语言配置都会带上"
 	return it
 }
 

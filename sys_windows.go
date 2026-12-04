@@ -344,6 +344,7 @@ func applyTimezone(iana string) (string, error) {
 	if _, err := runPS("Set-TimeZone -Id " + psQuote(zone)); err != nil {
 		return "", err
 	}
+	broadcastTimeChange()
 	msg := fmt.Sprintf("系统时区已改为 %s", zone)
 	if tzAutoStart() == 3 {
 		if isAdmin() {
@@ -361,6 +362,7 @@ func applyRestoreTimezone(bk *TZBackup) error {
 	if _, err := runPS("Set-TimeZone -Id " + psQuote(bk.ID)); err != nil {
 		return err
 	}
+	broadcastTimeChange()
 	if bk.AutoStart > 0 && bk.AutoStart != tzAutoStart() {
 		if err := setTzAutoStart(bk.AutoStart); err != nil {
 			return errors.New(errNeedAdmin)

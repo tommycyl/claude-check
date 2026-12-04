@@ -3,6 +3,12 @@ package main
 import "testing"
 
 func TestEvalLangSystemFirst(t *testing.T) {
+	orig := detectBrowserLangsFn
+	detectBrowserLangsFn = func() []browserLangStatus {
+		return []browserLangStatus{{Name: "Chrome", Primary: "en-US"}, {Name: "Edge", Primary: ""}}
+	}
+	defer func() { detectBrowserLangsFn = orig }()
+
 	usIP := &IPInfo{CountryCode: "US"}
 
 	passStaleJS := evalLang(usIP, &langState{Tags: []string{"en-US", "zh-Hans-CN"}, Culture: "en-US"}, nil, ClientProbe{
@@ -18,6 +24,20 @@ func TestEvalLangSystemFirst(t *testing.T) {
 	})
 	if warnSys.Status != "warn" || warnSys.Score != 5 || !warnSys.Fixable {
 		t.Fatalf("expected warn with 5/15 and fixable, got %+v", warnSys)
+	}
+}
+
+func TestEvalLangBrowserMismatch(t *testing.T) {
+	orig := detectBrowserLangsFn
+	detectBrowserLangsFn = func() []browserLangStatus {
+		return []browserLangStatus{{Name: "Chrome", Primary: "zh-CN"}, {Name: "Edge", Primary: "en-US"}}
+	}
+	defer func() { detectBrowserLangsFn = orig }()
+
+	usIP := &IPInfo{CountryCode: "US"}
+	res := evalLang(usIP, &langState{Tags: []string{"en-US"}, Culture: "en-US"}, nil, ClientProbe{})
+	if res.Status != "warn" || res.Score != 5 || !res.Fixable || res.Current != "Chrome 仍为非目标语言" {
+		t.Fatalf("expected browser mismatch warn, got %+v", res)
 	}
 }
 

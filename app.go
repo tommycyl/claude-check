@@ -144,6 +144,16 @@ func (a *App) GetBackupInfo() BackupInfo {
 		if b.Language.Intl != nil && b.Language.Intl["sShortDate"] != "" {
 			summary += "（" + b.Language.Intl["sShortDate"] + "）"
 		}
+		var bNames []string
+		for _, bb := range b.Language.Browsers {
+			bNames = append(bNames, bb.Name)
+		}
+		if b.Language.Safari != nil {
+			bNames = append(bNames, "Safari")
+		}
+		if len(bNames) > 0 {
+			summary += "\n浏览器：" + strings.Join(bNames, "、")
+		}
 		info.Items = append(info.Items, KV{"语言 · " + b.LangAt, summary})
 	}
 	return info

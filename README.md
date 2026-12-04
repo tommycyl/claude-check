@@ -39,6 +39,7 @@
 - **完整快照与无损恢复**：
   - 首次修改某项配置时将原始状态写入用户配置目录下的 `claude-check/backup.json`（权限 `0600`），重复修改不会覆盖原始快照。
   - Windows 修改语言时同步备份并完整还原 `HKCU\Control Panel\International` 区域格式键值（含短日期/长日期/时间格式）及语言列表跟随开关，并发送 `WM_SETTINGCHANGE` 通知系统刷新，避免恢复后日期格式错乱。
+  - **Chrome / Edge / Safari 浏览器联动**：修改或恢复**语言**时自动备份并同步更新 Chrome、Edge（`Preferences` 与 `Local State`）及 macOS Safari（`com.apple.Safari`）的首选语言配置；修改或恢复**时区**时自动平滑重启正在运行的 Chrome / Edge / Safari（Chromium 自动带 `--restore-last-session` 恢复标签页），使浏览器 JS 读取到的时区与语言立即同步。
   - 修改前若网卡 DNS 为 DHCP 自动获取，恢复时自动重置为 DHCP。
 - **安全权限控制**：Windows 下修改和恢复配置统一校验管理员身份，非管理员点击时弹窗提示并支持一键 **「以管理员身份重启」**；macOS 下通过 `osascript` 原生系统弹窗按需授权。
 
@@ -52,8 +53,8 @@
 | --- | --- | --- | --- | --- |
 | **出口 IP 类型** | 20 | 区分住宅/移动 IP（满分）、已知云厂商/机房 ASN 或代理标记（中风险 10 分）、直连大陆 IP（高风险 0 分） | 不支持（需更换代理线路） | — |
 | **DNS 泄露** | 25 | 随机 32 位域名 EDNS 探测：DNS 出口位于国内为高风险（0 分），与出口国家不一致为中风险（12 分），一致为合格（25 分） | 支持（Clash Verge / v2rayN 海外 DoH / 系统网卡 DNS） | 完整恢复原配置文件或网卡 DNS/DHCP |
-| **时区** | 20 | 比对系统时区与出口 IP 所在 IANA 时区偏移；一致即合格（20 分），不一致为高风险（0 分） | 支持（切换系统时区并关闭自动时区） | 恢复原时区与自动时区开关状态 |
-| **语言** | 15 | 检查系统首选语言与出口 IP 国家期望语言前缀是否一致；一致即合格（15 分），否则中风险（5 分） | 支持（调整首选语言、区域格式与家庭位置） | 恢复原语言顺序、区域格式、日期格式与位置 |
+| **时区** | 20 | 比对系统时区与出口 IP 所在 IANA 时区偏移；一致即合格（20 分），不一致为高风险（0 分） | 支持（切换系统时区、关闭自动时区并重启运行中的 Chrome / Edge / Safari） | 恢复原时区与自动时区开关并同步重启浏览器 |
+| **语言** | 15 | 检查系统与 Chrome / Edge / Safari 首选语言与出口 IP 国家期望语言前缀是否一致；一致即合格（15 分），否则中风险（5 分） | 支持（同步调整系统与 Chrome / Edge / Safari 首选语言及区域格式） | 恢复系统与浏览器原语言顺序、区域格式与日期格式 |
 | **WebRTC** | 10 | 通过 STUN 检测是否暴露与出口 IP 不同的公网地址 | 不支持（建议开启 TUN 模式或禁用浏览器 WebRTC） | — |
 | **Canvas / WebGL 指纹** | 10 | 检查 WebGL 渲染器是否正常（软件渲染或缺失扣分，正常硬件指纹保持不改） | 不支持（正常指纹无需篡改） | — |
 
@@ -145,6 +146,9 @@ claude-check/
 ├── v2rayn.go                     # v2rayN 配置解析、DNS 覆写与还原逻辑
 ├── v2rayn_windows.go             # Windows v2rayN 进程识别与启停管理
 ├── v2rayn_darwin.go              # macOS v2rayN 进程识别与启停管理
+├── browser.go                    # Chrome / Edge / Safari 语言与时区同步备份及还原
+├── browser_windows.go            # Windows 浏览器目录识别、启停管理与 WM_TIMECHANGE 广播
+├── browser_darwin.go             # macOS Chrome / Edge / Safari 语言与启停管理
 ├── sys_windows.go                # Windows 系统检测、注册表区域格式与 UAC 提权实现
 ├── sys_darwin.go                 # macOS 系统检测、osascript 提权与 defaults/networksetup 实现
 ├── sys_darwin_parse.go           # macOS 命令行输出纯 Go 解析器

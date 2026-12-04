@@ -29,6 +29,8 @@ type LangBackup struct {
 	Geo           int               `json:"geo"`
 	CultureOptOut *bool             `json:"cultureOptOut,omitempty"`
 	Intl          map[string]string `json:"intl,omitempty"`
+	Browsers      []BrowserBackup   `json:"browsers,omitempty"`
+	Safari        *SafariLangBackup `json:"safari,omitempty"`
 }
 
 // Backup 只记录“第一次修改前”的原始配置，重复修复不会覆盖
@@ -284,6 +286,9 @@ func fixTimezone(ip *IPInfo) (string, error) {
 		}
 		return "", err
 	}
+	if restarted := syncBrowsersTimezone(); len(restarted) > 0 {
+		msg = strings.TrimSuffix(msg, "。浏览器需重启后生效") + "；已同步重启 " + strings.Join(restarted, "、") + " 以生效"
+	}
 	return msg, nil
 }
 
@@ -294,6 +299,7 @@ func restoreTimezone(b *Backup) error {
 	if err := applyRestoreTimezone(b.Timezone); err != nil {
 		return err
 	}
+	syncBrowsersTimezone()
 	b.Timezone, b.TZAt = nil, ""
 	return nil
 }
@@ -311,6 +317,7 @@ func fixLanguage(ip *IPInfo) (string, error) {
 	}
 	b := loadBackup()
 	created := b.Language == nil
+	needBrowserBk := created || (len(b.Language.Browsers) == 0 && b.Language.Safari == nil)
 	if created {
 		b.Language, b.LangAt = &LangBackup{
 			Tags:          cur.Tags,
@@ -331,6 +338,24 @@ func fixLanguage(ip *IPInfo) (string, error) {
 		}
 		return "", err
 	}
+
+	bBackups, safariBk, updatedBrowsers, restartedBrowsers, berr := applyBrowsersLanguage(exp.Tag, cur.Tags, needBrowserBk)
+	if needBrowserBk && (len(bBackups) > 0 || safariBk != nil) {
+		b.Language.Browsers = bBackups
+		b.Language.Safari = safariBk
+		if serr := saveBackup(b); serr != nil && berr == nil {
+			berr = serr
+		}
+	}
+	if berr != nil {
+		return "", berr
+	}
+	if len(updatedBrowsers) > 0 {
+		msg = fmt.Sprintf("已将系统及 %s 首选语言设为 %s", strings.Join(updatedBrowsers, "、"), exp.Tag)
+		if len(restartedBrowsers) > 0 {
+			msg += "，已重启 " + strings.Join(restartedBrowsers, "、") + " 生效"
+		}
+	}
 	return msg, nil
 }
 
@@ -339,6 +364,9 @@ func restoreLanguage(b *Backup) error {
 		return nil
 	}
 	if err := applyRestoreLanguage(b.Language); err != nil {
+		return err
+	}
+	if _, err := restoreBrowsersLanguage(b.Language.Browsers, b.Language.Safari); err != nil {
 		return err
 	}
 	b.Language, b.LangAt = nil, ""
