@@ -88,12 +88,23 @@ func TestApplyAndRestoreBrowsersRoundTrip(t *testing.T) {
 	origRunning := browserRunningFn
 	origStop := stopBrowserFn
 	origStart := startBrowserFn
+	origDetectSafari := detectSafariLangFn
+	origApplySafari := applySafariLangFn
+	origRestoreSafari := restoreSafariLangFn
 	defer func() {
 		chromiumRootsFn = origRoots
 		browserRunningFn = origRunning
 		stopBrowserFn = origStop
 		startBrowserFn = origStart
+		detectSafariLangFn = origDetectSafari
+		applySafariLangFn = origApplySafari
+		restoreSafariLangFn = origRestoreSafari
 	}()
+	detectSafariLangFn = func() string { return "" }
+	applySafariLangFn = func(_ string, _ []string, _ bool) (*SafariLangBackup, bool, bool, error) {
+		return nil, false, false, nil
+	}
+	restoreSafariLangFn = func(_ *SafariLangBackup) (bool, error) { return false, nil }
 
 	tmp := t.TempDir()
 	chromeDir := filepath.Join(tmp, "Chrome")

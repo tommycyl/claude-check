@@ -126,6 +126,15 @@ func applySafariLang(targetTag string, curTags []string, needBackup bool) (*Safa
 	}
 	args := append([]string{"write", "com.apple.Safari", "AppleLanguages", "-array"}, order...)
 	if _, err := runCmd("defaults", args...); err != nil {
+		if strings.Contains(err.Error(), "Could not write domain") {
+			restarted := false
+			if wasRunning && appName != "" {
+				if serr := startBrowserFn("Safari", appName); serr == nil {
+					restarted = true
+				}
+			}
+			return nil, false, restarted, nil
+		}
 		return bk, false, false, err
 	}
 

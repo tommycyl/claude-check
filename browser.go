@@ -48,6 +48,9 @@ var (
 	browserRunningFn     = browserRunningInfo
 	stopBrowserFn        = stopBrowser
 	startBrowserFn       = startBrowser
+	detectSafariLangFn   = detectSafariLang
+	applySafariLangFn    = applySafariLang
+	restoreSafariLangFn  = restoreSafariLang
 )
 
 func buildAcceptLanguages(targetTag, existing string) string {
@@ -288,7 +291,7 @@ func detectBrowserLangs() []browserLangStatus {
 			Primary: readChromiumPrimaryLang(r.UserDir),
 		})
 	}
-	if tag := detectSafariLang(); tag != "" {
+	if tag := detectSafariLangFn(); tag != "" {
 		out = append(out, browserLangStatus{Name: "Safari", Primary: tag})
 	}
 	return out
@@ -353,7 +356,7 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 		}
 	}
 
-	safariBk, sUpdated, sRestarted, err := applySafariLang(targetTag, curTags, needBackup)
+	safariBk, sUpdated, sRestarted, err := applySafariLangFn(targetTag, curTags, needBackup)
 	if err != nil {
 		return backups, safariBk, updated, restarted, err
 	}
@@ -407,7 +410,7 @@ func restoreBrowsersLanguage(backups []BrowserBackup, safariBk *SafariLangBackup
 	}
 
 	if safariBk != nil {
-		sRestarted, err := restoreSafariLang(safariBk)
+		sRestarted, err := restoreSafariLangFn(safariBk)
 		if err != nil {
 			return restarted, err
 		}
