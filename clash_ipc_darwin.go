@@ -12,7 +12,14 @@ import (
 	"time"
 )
 
-func dialMihomoController(_, unixHint, tcpAddr string) (*http.Client, string, string, error) {
+func dialMihomoController(pipeHint, unixHint, tcpAddr string) (*http.Client, string, string, error) {
+	return dialMihomoControllerFor(pipeHint, unixHint, tcpAddr, nil, []string{
+		"/tmp/verge/verge-mihomo*.sock",
+		"/tmp/verge-mihomo.sock",
+	})
+}
+
+func dialMihomoControllerFor(_, unixHint, tcpAddr string, _, unixGlobs []string) (*http.Client, string, string, error) {
 	seen := map[string]bool{}
 	var candidates []string
 	add := func(s string) {
@@ -23,12 +30,17 @@ func dialMihomoController(_, unixHint, tcpAddr string) (*http.Client, string, st
 		}
 	}
 	add(unixHint)
-	if matches, err := filepath.Glob("/tmp/verge/verge-mihomo*.sock"); err == nil {
-		for _, m := range matches {
-			add(m)
+	for _, pat := range unixGlobs {
+		if strings.ContainsAny(pat, "*?[") {
+			if matches, err := filepath.Glob(pat); err == nil {
+				for _, m := range matches {
+					add(m)
+				}
+			}
+		} else {
+			add(pat)
 		}
 	}
-	add("/tmp/verge-mihomo.sock")
 
 	for _, sockPath := range candidates {
 		conn, err := net.DialTimeout("unix", sockPath, time.Second)

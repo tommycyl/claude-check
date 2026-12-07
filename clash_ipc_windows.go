@@ -14,7 +14,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func listMihomoPipes() []string {
+func listMihomoPipesFor(keywords []string) []string {
+	if len(keywords) == 0 {
+		return nil
+	}
 	pattern, err := windows.UTF16PtrFromString(`\\.\pipe\*`)
 	if err != nil {
 		return nil
@@ -30,7 +33,14 @@ func listMihomoPipes() []string {
 	for {
 		name := windows.UTF16ToString(data.FileName[:])
 		low := strings.ToLower(name)
-		if strings.Contains(low, "verge-mihomo") {
+		matched := false
+		for _, kw := range keywords {
+			if kw != "" && strings.Contains(low, strings.ToLower(kw)) {
+				matched = true
+				break
+			}
+		}
+		if matched {
 			full := `\\.\pipe\` + name
 			if strings.Contains(low, "production") {
 				prod = append(prod, full)
@@ -45,7 +55,11 @@ func listMihomoPipes() []string {
 	return append(prod, other...)
 }
 
-func dialMihomoController(pipeHint, _, tcpAddr string) (*http.Client, string, string, error) {
+func dialMihomoController(pipeHint, unixHint, tcpAddr string) (*http.Client, string, string, error) {
+	return dialMihomoControllerFor(pipeHint, unixHint, tcpAddr, []string{"verge-mihomo"}, nil)
+}
+
+func dialMihomoControllerFor(pipeHint, _, tcpAddr string, pipeKeywords, _ []string) (*http.Client, string, string, error) {
 	seen := map[string]bool{}
 	var candidates []string
 	add := func(p string) {
@@ -55,7 +69,7 @@ func dialMihomoController(pipeHint, _, tcpAddr string) (*http.Client, string, st
 			candidates = append(candidates, p)
 		}
 	}
-	for _, p := range listMihomoPipes() {
+	for _, p := range listMihomoPipesFor(pipeKeywords) {
 		add(p)
 	}
 	add(pipeHint)

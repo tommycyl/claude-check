@@ -297,9 +297,24 @@ func detectBrowserLangs() []browserLangStatus {
 	return out
 }
 
+func getRunningBrowsers() []string {
+	var running []string
+	for _, name := range []string{"Chrome", "Edge", "Safari"} {
+		if ok, _ := browserRunningFn(name); ok {
+			running = append(running, name)
+		}
+	}
+	return running
+}
+
 func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) ([]BrowserBackup, *SafariLangBackup, []string, []string, error) {
+	backups, safariBk, updated, restarted, _, err := applyBrowsersLanguageOpt(targetTag, curTags, needBackup, true)
+	return backups, safariBk, updated, restarted, err
+}
+
+func applyBrowsersLanguageOpt(targetTag string, curTags []string, needBackup, restartBrowsers bool) ([]BrowserBackup, *SafariLangBackup, []string, []string, []string, error) {
 	var backups []BrowserBackup
-	var updated, restarted []string
+	var updated, restarted, skipped []string
 
 	for _, r := range chromiumRootsFn() {
 		ls, prefs := chromiumProfileFiles(r.UserDir)
@@ -307,9 +322,13 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 			continue
 		}
 		wasRunning, exePath := browserRunningFn(r.Name)
+		if wasRunning && !restartBrowsers {
+			skipped = append(skipped, r.Name)
+			continue
+		}
 		if wasRunning {
 			if err := stopBrowserFn(r.Name); err != nil {
-				return backups, nil, updated, restarted, fmt.Errorf("关闭 %s 失败: %w", r.Name, err)
+				return backups, nil, updated, restarted, skipped, fmt.Errorf("关闭 %s 失败: %w", r.Name, err)
 			}
 		}
 
@@ -321,7 +340,7 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 				if perr == nil {
 					fbk.Path = ls
 					if err := os.WriteFile(ls, patched, 0o644); err != nil {
-						return backups, nil, updated, restarted, fmt.Errorf("写入 %s 失败: %w", ls, err)
+						return backups, nil, updated, restarted, skipped, fmt.Errorf("写入 %s 失败: %w", ls, err)
 					}
 					bb.Files = append(bb.Files, fbk)
 				}
@@ -338,7 +357,7 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 			}
 			fbk.Path = p
 			if err := os.WriteFile(p, patched, 0o644); err != nil {
-				return backups, nil, updated, restarted, fmt.Errorf("写入 %s 失败: %w", p, err)
+				return backups, nil, updated, restarted, skipped, fmt.Errorf("写入 %s 失败: %w", p, err)
 			}
 			bb.Files = append(bb.Files, fbk)
 		}
@@ -356,9 +375,15 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 		}
 	}
 
+	safariRunning, _ := browserRunningFn("Safari")
+	if safariRunning && !restartBrowsers {
+		skipped = append(skipped, "Safari")
+		return backups, nil, updated, restarted, skipped, nil
+	}
+
 	safariBk, sUpdated, sRestarted, err := applySafariLangFn(targetTag, curTags, needBackup)
 	if err != nil {
-		return backups, safariBk, updated, restarted, err
+		return backups, safariBk, updated, restarted, skipped, err
 	}
 	if sUpdated {
 		updated = append(updated, "Safari")
@@ -366,19 +391,28 @@ func applyBrowsersLanguage(targetTag string, curTags []string, needBackup bool) 
 	if sRestarted {
 		restarted = append(restarted, "Safari")
 	}
-	return backups, safariBk, updated, restarted, nil
+	return backups, safariBk, updated, restarted, skipped, nil
 }
 
 func restoreBrowsersLanguage(backups []BrowserBackup, safariBk *SafariLangBackup) ([]string, error) {
-	var restarted []string
+	restarted, _, err := restoreBrowsersLanguageOpt(backups, safariBk, true)
+	return restarted, err
+}
+
+func restoreBrowsersLanguageOpt(backups []BrowserBackup, safariBk *SafariLangBackup, restartBrowsers bool) ([]string, []string, error) {
+	var restarted, skipped []string
 	for _, bb := range backups {
 		if len(bb.Files) == 0 {
 			continue
 		}
 		wasRunning, exePath := browserRunningFn(bb.Name)
+		if wasRunning && !restartBrowsers {
+			skipped = append(skipped, bb.Name)
+			continue
+		}
 		if wasRunning {
 			if err := stopBrowserFn(bb.Name); err != nil {
-				return restarted, fmt.Errorf("关闭 %s 失败: %w", bb.Name, err)
+				return restarted, skipped, fmt.Errorf("关闭 %s 失败: %w", bb.Name, err)
 			}
 		}
 		for _, fbk := range bb.Files {
@@ -387,7 +421,7 @@ func restoreBrowsersLanguage(backups []BrowserBackup, safariBk *SafariLangBackup
 				if os.IsNotExist(err) {
 					continue
 				}
-				return restarted, fmt.Errorf("读取 %s 失败: %w", fbk.Path, err)
+				return restarted, skipped, fmt.Errorf("读取 %s 失败: %w", fbk.Path, err)
 			}
 			var restored []byte
 			if fbk.IsLocal {
@@ -396,10 +430,10 @@ func restoreBrowsersLanguage(backups []BrowserBackup, safariBk *SafariLangBackup
 				restored, err = restoreChromiumPrefs(raw, fbk)
 			}
 			if err != nil {
-				return restarted, fmt.Errorf("还原 %s 失败: %w", fbk.Path, err)
+				return restarted, skipped, fmt.Errorf("还原 %s 失败: %w", fbk.Path, err)
 			}
 			if err := os.WriteFile(fbk.Path, restored, 0o644); err != nil {
-				return restarted, fmt.Errorf("写入 %s 失败: %w", fbk.Path, err)
+				return restarted, skipped, fmt.Errorf("写入 %s 失败: %w", fbk.Path, err)
 			}
 		}
 		if wasRunning && exePath != "" {
@@ -410,18 +444,30 @@ func restoreBrowsersLanguage(backups []BrowserBackup, safariBk *SafariLangBackup
 	}
 
 	if safariBk != nil {
+		safariRunning, _ := browserRunningFn("Safari")
+		if safariRunning && !restartBrowsers {
+			skipped = append(skipped, "Safari")
+			return restarted, skipped, nil
+		}
 		sRestarted, err := restoreSafariLangFn(safariBk)
 		if err != nil {
-			return restarted, err
+			return restarted, skipped, err
 		}
 		if sRestarted {
 			restarted = append(restarted, "Safari")
 		}
 	}
-	return restarted, nil
+	return restarted, skipped, nil
 }
 
 func syncBrowsersTimezone() []string {
+	return syncBrowsersTimezoneOpt(true)
+}
+
+func syncBrowsersTimezoneOpt(restartBrowsers bool) []string {
+	if !restartBrowsers {
+		return nil
+	}
 	var restarted []string
 	for _, name := range []string{"Chrome", "Edge", "Safari"} {
 		running, target := browserRunningFn(name)

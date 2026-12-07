@@ -35,10 +35,10 @@ func TestNonAdminBlocked(t *testing.T) {
 		{"timezone", ""},
 		{"language", ""},
 	} {
-		if _, err := app.FixItem(tc.id, tc.opt); err == nil || err.Error() != errNeedAdmin {
+		if _, err := app.FixItem(tc.id, tc.opt, true); err == nil || err.Error() != errNeedAdmin {
 			t.Fatalf("FixItem(%q) err = %v, want %s", tc.id, err, errNeedAdmin)
 		}
-		if _, err := app.RestoreItem(tc.id); err == nil || err.Error() != errNeedAdmin {
+		if _, err := app.RestoreItem(tc.id, true); err == nil || err.Error() != errNeedAdmin {
 			t.Fatalf("RestoreItem(%q) err = %v, want %s", tc.id, err, errNeedAdmin)
 		}
 	}

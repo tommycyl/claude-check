@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -11,14 +12,39 @@ import (
 )
 
 type App struct {
-	ctx    context.Context
-	mu     sync.Mutex
-	lastIP *IPInfo
+	ctx         context.Context
+	mu          sync.Mutex
+	lastIP      *IPInfo
+	customProxy string
+	allowClose  bool
 }
 
 func NewApp() *App { return &App{} }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+
+func (a *App) beforeClose(ctx context.Context) bool {
+	a.mu.Lock()
+	allow := a.allowClose
+	a.mu.Unlock()
+	if allow || loadBackup().empty() {
+		return false
+	}
+	runtime.EventsEmit(ctx, "confirm-close")
+	return true
+}
+
+func (a *App) setCustomProxy(p string) {
+	a.mu.Lock()
+	a.customProxy = strings.TrimSpace(p)
+	a.mu.Unlock()
+}
+
+func (a *App) getCustomProxy() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.customProxy
+}
 
 type BackupInfo struct {
 	HasBackup bool   `json:"hasBackup"`
@@ -37,24 +63,29 @@ func (a *App) ip() *IPInfo {
 	return a.lastIP
 }
 
+// GetRunningBrowsers 返回当前正在运行的受支持浏览器列表
+func (a *App) GetRunningBrowsers() []string {
+	return getRunningBrowsers()
+}
+
 // FixItem 修复单项；option 目前仅 DNS 使用（cloudflare/google/quad9）
-func (a *App) FixItem(id, option string) (string, error) {
+func (a *App) FixItem(id, option string, restartBrowsers bool) (string, error) {
 	if needAdminRelaunch() {
 		return "", errors.New(errNeedAdmin)
 	}
 	switch id {
 	case "dns":
-		return fixDNS(option)
+		return fixDNS(option, a.getCustomProxy())
 	case "timezone":
-		return fixTimezone(a.ip())
+		return fixTimezone(a.ip(), restartBrowsers)
 	case "language":
-		return fixLanguage(a.ip())
+		return fixLanguage(a.ip(), restartBrowsers)
 	}
 	return "", fmt.Errorf("%s 不支持自动修复", id)
 }
 
 // RestoreItem 把单项恢复到修改前
-func (a *App) RestoreItem(id string) (string, error) {
+func (a *App) RestoreItem(id string, restartBrowsers bool) (string, error) {
 	if needAdminRelaunch() {
 		return "", errors.New(errNeedAdmin)
 	}
@@ -64,9 +95,9 @@ func (a *App) RestoreItem(id string) (string, error) {
 	case "dns":
 		err = restoreDNS(b)
 	case "timezone":
-		err = restoreTimezone(b)
+		err = restoreTimezone(b, restartBrowsers)
 	case "language":
-		err = restoreLanguage(b)
+		err = restoreLanguage(b, restartBrowsers)
 	default:
 		return "", fmt.Errorf("%s 没有可恢复的备份", id)
 	}
@@ -80,7 +111,7 @@ func (a *App) RestoreItem(id string) (string, error) {
 }
 
 // RestoreAll 一键恢复全部
-func (a *App) RestoreAll() (string, error) {
+func (a *App) RestoreAll(restartBrowsers bool) (string, error) {
 	b := loadBackup()
 	if b.empty() {
 		return "没有需要恢复的配置", nil
@@ -92,10 +123,11 @@ func (a *App) RestoreAll() (string, error) {
 	if err := restoreDNS(b); err != nil {
 		errs = append(errs, "DNS: "+err.Error())
 	}
-	if err := restoreTimezone(b); err != nil {
+	tzRestart := restartBrowsers && b.Language == nil
+	if err := restoreTimezone(b, tzRestart); err != nil {
 		errs = append(errs, "时区: "+err.Error())
 	}
-	if err := restoreLanguage(b); err != nil {
+	if err := restoreLanguage(b, restartBrowsers); err != nil {
 		errs = append(errs, "语言: "+err.Error())
 	}
 	if err := saveBackup(b); err != nil {
@@ -107,6 +139,20 @@ func (a *App) RestoreAll() (string, error) {
 	return "已全部恢复到修改前的配置", nil
 }
 
+// ConfirmClose 确认关闭窗口（可选在退出前一键恢复原配置）
+func (a *App) ConfirmClose(restoreFirst, restartBrowsers bool) error {
+	if restoreFirst {
+		if _, err := a.RestoreAll(restartBrowsers); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.allowClose = true
+	a.mu.Unlock()
+	runtime.Quit(a.ctx)
+	return nil
+}
+
 // GetBackupInfo 返回当前备份内容
 func (a *App) GetBackupInfo() BackupInfo {
 	b := loadBackup()
@@ -115,6 +161,9 @@ func (a *App) GetBackupInfo() BackupInfo {
 		var parts []string
 		if b.DNS.ClashVerge != nil {
 			parts = append(parts, "Clash Verge：原始 DNS 覆写配置")
+		}
+		if b.DNS.MihomoClient != nil {
+			parts = append(parts, b.DNS.MihomoClient.Name+"：原始 DNS 配置")
 		}
 		if b.DNS.V2rayN != nil {
 			parts = append(parts, "v2rayN：原始 guiNConfig.json DNS 配置")
@@ -166,6 +215,21 @@ func prefixIf(s, p string) string {
 	return p + s
 }
 
+// CheckUpdate 检查 GitHub 最新版本
+func (a *App) CheckUpdate() UpdateInfo {
+	return checkForUpdate(a.getCustomProxy())
+}
+
+// OpenURL 用系统默认浏览器打开指定 https 链接
+func (a *App) OpenURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return errors.New("无效的链接地址")
+	}
+	runtime.BrowserOpenURL(a.ctx, u.String())
+	return nil
+}
+
 func (a *App) IsAdmin() bool { return isAdmin() }
 
 func (a *App) NeedAdminRelaunch() bool { return needAdminRelaunch() }
@@ -175,6 +239,9 @@ func (a *App) RelaunchAsAdmin() error {
 	if err := relaunchAsAdmin(); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.allowClose = true
+	a.mu.Unlock()
 	runtime.Quit(a.ctx)
 	return nil
 }

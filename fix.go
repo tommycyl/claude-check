@@ -13,9 +13,10 @@ import (
 const errNeedAdmin = "NEED_ADMIN"
 
 type DNSBackup struct {
-	Adapters   []adapterDNS      `json:"adapters,omitempty"`
-	ClashVerge *ClashVergeBackup `json:"clashVerge,omitempty"`
-	V2rayN     *V2rayNBackup     `json:"v2rayN,omitempty"`
+	Adapters     []adapterDNS        `json:"adapters,omitempty"`
+	ClashVerge   *ClashVergeBackup   `json:"clashVerge,omitempty"`
+	MihomoClient *MihomoClientBackup `json:"mihomoClient,omitempty"`
+	V2rayN       *V2rayNBackup       `json:"v2rayN,omitempty"`
 }
 
 type TZBackup struct {
@@ -125,16 +126,78 @@ func selectProxyClient(proxyHost, clashDir string, clashRunning bool, v2 *v2rayN
 	}
 }
 
-func detectActiveProxyClient(proxyHost string) (string, string, *v2rayNEnv) {
-	clashDir := detectClashVergeFn()
-	v2 := detectV2rayNFn()
-	clashRunning := clashDir != "" && isClashRunningFn(clashDir)
-	return selectProxyClient(proxyHost, clashDir, clashRunning, v2), clashDir, v2
+type activeProxyClient struct {
+	Kind     string
+	ClashDir string
+	Mihomo   *mihomoClientEnv
+	V2rayN   *v2rayNEnv
 }
 
-func fixDNS(preset string) (string, error) {
-	_, proxyHost := systemProxy()
-	kind, dir, v2 := detectActiveProxyClient(proxyHost)
+func chooseActiveClient(proxyHost, clashDir string, clashRunning bool, mihomos []*mihomoClientEnv, v2 *v2rayNEnv) activeProxyClient {
+	isV2Port := strings.HasSuffix(proxyHost, ":10808") || strings.HasSuffix(proxyHost, ":10809")
+	isClashPort := strings.HasSuffix(proxyHost, ":7897") || strings.HasSuffix(proxyHost, ":7890")
+
+	if isV2Port && v2 != nil && v2.Running {
+		return activeProxyClient{Kind: "v2rayn", V2rayN: v2}
+	}
+	if isClashPort && clashRunning && clashDir != "" {
+		return activeProxyClient{Kind: "clash-verge", ClashDir: clashDir}
+	}
+	if clashRunning && clashDir != "" && (v2 == nil || !v2.Running) {
+		return activeProxyClient{Kind: "clash-verge", ClashDir: clashDir}
+	}
+	for _, m := range mihomos {
+		if m != nil && m.Running {
+			return activeProxyClient{Kind: m.Kind, Mihomo: m}
+		}
+	}
+	if clashRunning && clashDir != "" {
+		return activeProxyClient{Kind: "clash-verge", ClashDir: clashDir}
+	}
+	if v2 != nil && v2.Running {
+		return activeProxyClient{Kind: "v2rayn", V2rayN: v2}
+	}
+
+	if isV2Port && v2 != nil {
+		return activeProxyClient{Kind: "v2rayn", V2rayN: v2}
+	}
+	if isClashPort && clashDir != "" {
+		return activeProxyClient{Kind: "clash-verge", ClashDir: clashDir}
+	}
+	if clashDir != "" {
+		return activeProxyClient{Kind: "clash-verge", ClashDir: clashDir}
+	}
+	for _, m := range mihomos {
+		if m != nil {
+			return activeProxyClient{Kind: m.Kind, Mihomo: m}
+		}
+	}
+	if v2 != nil {
+		return activeProxyClient{Kind: "v2rayn", V2rayN: v2}
+	}
+	return activeProxyClient{}
+}
+
+func detectActiveClient(proxyHost string) activeProxyClient {
+	clashDir := detectClashVergeFn()
+	clashRunning := clashDir != "" && isClashRunningFn(clashDir)
+	mihomos := detectMihomoClientsFn()
+	v2 := detectV2rayNFn()
+	return chooseActiveClient(proxyHost, clashDir, clashRunning, mihomos, v2)
+}
+
+func fixDNS(preset, customProxy string) (string, error) {
+	proxyHost := ""
+	if strings.TrimSpace(customProxy) != "" {
+		if _, cp, err := parseProxySpec(customProxy); err == nil {
+			proxyHost = cp
+		}
+	}
+	if proxyHost == "" {
+		_, proxyHost = systemProxy()
+	}
+	client := detectActiveClient(proxyHost)
+	kind, dir, v2 := client.Kind, client.ClashDir, client.V2rayN
 	label := clashDNSPresetLabels[preset]
 	if label == "" {
 		label = clashDNSPresetLabels["cloudflare"]
@@ -176,6 +239,45 @@ func fixDNS(preset string) (string, error) {
 			return fmt.Sprintf("已将 Clash Verge DNS 覆写设为 %s（DoH + Fake-IP + 尊重规则）并热重载生效", label), nil
 		}
 		return fmt.Sprintf("已写入 Clash Verge DNS 覆写（%s）；未检测到运行中的内核，请重启 Clash Verge 后重新检测", label), nil
+	}
+
+	if client.Mihomo != nil {
+		env := client.Mihomo
+		b := loadBackup()
+		hadDNS := b.DNS != nil
+		hadMihomo := b.DNS != nil && b.DNS.MihomoClient != nil
+		var mBk *MihomoClientBackup
+		if !hadMihomo {
+			var err error
+			mBk, err = backupMihomoClient(env)
+			if err != nil {
+				return "", err
+			}
+			if !hadDNS {
+				b.DNS, b.DNSAt = &DNSBackup{}, now()
+			}
+			b.DNS.MihomoClient = mBk
+			if err := saveBackup(b); err != nil {
+				return "", fmt.Errorf("保存备份失败: %w", err)
+			}
+		}
+		reloaded, err := applyMihomoClientDNS(env, preset)
+		if err != nil {
+			if !hadMihomo {
+				_, _ = restoreMihomoClientBackup(mBk)
+				if !hadDNS {
+					b.DNS, b.DNSAt = nil, ""
+				} else {
+					b.DNS.MihomoClient = nil
+				}
+				_ = saveBackup(b)
+			}
+			return "", err
+		}
+		if reloaded {
+			return fmt.Sprintf("已将 %s DNS 设为 %s（DoH + Fake-IP）并热重载生效", env.Name, label), nil
+		}
+		return fmt.Sprintf("已写入 %s DNS 配置（%s）；未检测到运行中的内核，请重启 %s 后重新检测", env.Name, label, env.Name), nil
 	}
 
 	if kind == "v2rayn" {
@@ -246,6 +348,11 @@ func restoreDNS(b *Backup) error {
 			return err
 		}
 	}
+	if b.DNS.MihomoClient != nil {
+		if _, err := restoreMihomoClientBackup(b.DNS.MihomoClient); err != nil {
+			return err
+		}
+	}
 	if b.DNS.V2rayN != nil {
 		if _, err := restoreV2rayNBackup(b.DNS.V2rayN); err != nil {
 			return err
@@ -262,7 +369,7 @@ func restoreDNS(b *Backup) error {
 
 // ---------- 时区 ----------
 
-func fixTimezone(ip *IPInfo) (string, error) {
+func fixTimezone(ip *IPInfo, restartBrowsers bool) (string, error) {
 	if ip == nil || ip.Timezone == "" {
 		return "", errors.New("请先完成检测，获取出口IP所在时区")
 	}
@@ -286,27 +393,31 @@ func fixTimezone(ip *IPInfo) (string, error) {
 		}
 		return "", err
 	}
-	if restarted := syncBrowsersTimezone(); len(restarted) > 0 {
-		msg = strings.TrimSuffix(msg, "。浏览器需重启后生效") + "；已同步重启 " + strings.Join(restarted, "、") + " 以生效"
+	if restartBrowsers {
+		if restarted := syncBrowsersTimezoneOpt(true); len(restarted) > 0 {
+			msg = strings.TrimSuffix(msg, "。浏览器需重启后生效") + "；已同步重启 " + strings.Join(restarted, "、") + " 以生效"
+		}
+	} else if len(getRunningBrowsers()) > 0 {
+		msg = strings.TrimSuffix(msg, "。浏览器需重启后生效") + "（未重启浏览器，手动重启后生效）"
 	}
 	return msg, nil
 }
 
-func restoreTimezone(b *Backup) error {
+func restoreTimezone(b *Backup, restartBrowsers bool) error {
 	if b.Timezone == nil {
 		return nil
 	}
 	if err := applyRestoreTimezone(b.Timezone); err != nil {
 		return err
 	}
-	syncBrowsersTimezone()
+	syncBrowsersTimezoneOpt(restartBrowsers)
 	b.Timezone, b.TZAt = nil, ""
 	return nil
 }
 
 // ---------- 语言 ----------
 
-func fixLanguage(ip *IPInfo) (string, error) {
+func fixLanguage(ip *IPInfo, restartBrowsers bool) (string, error) {
 	if ip == nil {
 		return "", errors.New("请先完成检测，获取出口IP所在国家")
 	}
@@ -339,7 +450,7 @@ func fixLanguage(ip *IPInfo) (string, error) {
 		return "", err
 	}
 
-	bBackups, safariBk, updatedBrowsers, restartedBrowsers, berr := applyBrowsersLanguage(exp.Tag, cur.Tags, needBrowserBk)
+	bBackups, safariBk, updatedBrowsers, restartedBrowsers, skippedBrowsers, berr := applyBrowsersLanguageOpt(exp.Tag, cur.Tags, needBrowserBk, restartBrowsers)
 	if needBrowserBk && (len(bBackups) > 0 || safariBk != nil) {
 		b.Language.Browsers = bBackups
 		b.Language.Safari = safariBk
@@ -356,17 +467,20 @@ func fixLanguage(ip *IPInfo) (string, error) {
 			msg += "，已重启 " + strings.Join(restartedBrowsers, "、") + " 生效"
 		}
 	}
+	if len(skippedBrowsers) > 0 {
+		msg += "（" + strings.Join(skippedBrowsers, "、") + " 运行中已跳过，关闭后重试或开启同步重启）"
+	}
 	return msg, nil
 }
 
-func restoreLanguage(b *Backup) error {
+func restoreLanguage(b *Backup, restartBrowsers bool) error {
 	if b.Language == nil {
 		return nil
 	}
 	if err := applyRestoreLanguage(b.Language); err != nil {
 		return err
 	}
-	if _, err := restoreBrowsersLanguage(b.Language.Browsers, b.Language.Safari); err != nil {
+	if _, _, err := restoreBrowsersLanguageOpt(b.Language.Browsers, b.Language.Safari, restartBrowsers); err != nil {
 		return err
 	}
 	b.Language, b.LangAt = nil, ""

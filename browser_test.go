@@ -197,3 +197,72 @@ func TestApplyAndRestoreBrowsersRoundTrip(t *testing.T) {
 		t.Fatalf("events=%v", events)
 	}
 }
+
+func TestApplyBrowsersNoRestartSkipsRunning(t *testing.T) {
+	origRoots := chromiumRootsFn
+	origRunning := browserRunningFn
+	origStop := stopBrowserFn
+	origStart := startBrowserFn
+	origDetectSafari := detectSafariLangFn
+	origApplySafari := applySafariLangFn
+	origRestoreSafari := restoreSafariLangFn
+	defer func() {
+		chromiumRootsFn = origRoots
+		browserRunningFn = origRunning
+		stopBrowserFn = origStop
+		startBrowserFn = origStart
+		detectSafariLangFn = origDetectSafari
+		applySafariLangFn = origApplySafari
+		restoreSafariLangFn = origRestoreSafari
+	}()
+	detectSafariLangFn = func() string { return "" }
+	applySafariLangFn = func(_ string, _ []string, _ bool) (*SafariLangBackup, bool, bool, error) {
+		return nil, false, false, nil
+	}
+	restoreSafariLangFn = func(_ *SafariLangBackup) (bool, error) { return false, nil }
+
+	tmp := t.TempDir()
+	chromeDir := filepath.Join(tmp, "Chrome", "Default")
+	edgeDir := filepath.Join(tmp, "Edge", "Default")
+	_ = os.MkdirAll(chromeDir, 0o755)
+	_ = os.MkdirAll(edgeDir, 0o755)
+
+	chromePref := filepath.Join(chromeDir, "Preferences")
+	edgePref := filepath.Join(edgeDir, "Preferences")
+	_ = os.WriteFile(chromePref, []byte(`{"intl":{"accept_languages":"zh-CN"}}`), 0o644)
+	_ = os.WriteFile(edgePref, []byte(`{"intl":{"accept_languages":"zh-CN"}}`), 0o644)
+
+	chromiumRootsFn = func() []browserRoot {
+		return []browserRoot{
+			{Name: "Chrome", UserDir: filepath.Join(tmp, "Chrome")},
+			{Name: "Edge", UserDir: filepath.Join(tmp, "Edge")},
+		}
+	}
+	browserRunningFn = func(name string) (bool, string) {
+		if name == "Chrome" {
+			return true, `C:\chrome.exe`
+		}
+		return false, ""
+	}
+	stopCalled := false
+	stopBrowserFn = func(_ string) error { stopCalled = true; return nil }
+	startBrowserFn = func(_, _ string) error { return nil }
+
+	backups, _, updated, restarted, skipped, err := applyBrowsersLanguageOpt("en-US", []string{"en-US"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopCalled {
+		t.Fatalf("stopBrowser should not be called when restartBrowsers=false")
+	}
+	if strings.Join(skipped, ",") != "Chrome" {
+		t.Fatalf("skipped=%v, want [Chrome]", skipped)
+	}
+	if strings.Join(updated, ",") != "Edge" || len(restarted) != 0 || len(backups) != 1 {
+		t.Fatalf("updated=%v restarted=%v backups=%d", updated, restarted, len(backups))
+	}
+	cAfter, _ := os.ReadFile(chromePref)
+	if !strings.Contains(string(cAfter), `"zh-CN"`) || strings.Contains(string(cAfter), `"en-US"`) {
+		t.Fatalf("running Chrome prefs should remain untouched: %s", string(cAfter))
+	}
+}

@@ -8,7 +8,10 @@
 <body>
 <div id="app">
     <aside class="panel">
-        <div class="brand">ENV/CHECK</div>
+        <div class="brand">
+            <span>ENV/CHECK</span>
+            <small id="ver">v1.2.0</small>
+        </div>
 
         <div class="gauge" id="gauge">
             <svg viewBox="0 0 200 200">
@@ -24,10 +27,16 @@
 
         <dl class="ipcard" id="ipcard"></dl>
 
+        <input id="proxyInput" class="proxy-input" type="text" placeholder="自定义代理（留空自动检测）" spellcheck="false"/>
+
         <div class="actions">
             <button class="btn primary" id="btnCheck">开始检测</button>
             <button class="btn ghost" id="btnRestoreAll" disabled>一键恢复</button>
             <button class="btn ghost hidden" id="btnAdmin">以管理员身份重启</button>
+            <label class="toggle">
+                <input type="checkbox" id="chkRestartBrowsers" checked/>
+                <span>同步重启浏览器</span>
+            </label>
         </div>
 
         <div class="backup hidden" id="backup"></div>
@@ -41,6 +50,15 @@
         <footer class="foot" id="foot"></footer>
     </main>
 </div>
+
+<div class="modal-overlay hidden" id="modalOverlay">
+    <div class="modal">
+        <h3 id="modalTitle"></h3>
+        <p id="modalBody"></p>
+        <div class="modal-actions" id="modalActions"></div>
+    </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <script src="./src/main.js" type="module"></script>
 </body>

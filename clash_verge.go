@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 )
 
 type ClashVergeBackup struct {
@@ -423,39 +418,9 @@ func prepareMihomoReloadPayload(runtimeYAML, activeEndpoint string) string {
 	return runtimeYAML
 }
 
-func reloadMihomo(dir, runtimeYAML string) (bool, error) {
-	pipeHint := extractYAMLScalar(runtimeYAML, "external-controller-pipe")
-	unixHint := extractYAMLScalar(runtimeYAML, "external-controller-unix")
-	tcpAddr := extractYAMLScalar(runtimeYAML, "external-controller")
-	secret := extractYAMLScalar(runtimeYAML, "secret")
-
-	client, baseURL, activeEndpoint, err := dialMihomoController(pipeHint, unixHint, tcpAddr)
-	if err != nil {
-		return false, nil
-	}
-
-	reloadYAML := prepareMihomoReloadPayload(runtimeYAML, activeEndpoint)
-	payload, _ := json.Marshal(map[string]string{
-		"payload": reloadYAML,
+func reloadMihomo(_ string, runtimeYAML string) (bool, error) {
+	return sendMihomoReload(runtimeYAML, []string{"verge-mihomo"}, []string{
+		"/tmp/verge/verge-mihomo*.sock",
+		"/tmp/verge-mihomo.sock",
 	})
-	req, err := http.NewRequest(http.MethodPut, baseURL+"/configs?force=true", bytes.NewReader(payload))
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return false, fmt.Errorf("Mihomo 热重载失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	time.Sleep(300 * time.Millisecond)
-	return true, nil
 }

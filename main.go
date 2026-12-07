@@ -17,14 +17,15 @@ func main() {
 	err := wails.Run(&options.App{
 		Title:     "环境检测",
 		Width:     1180,
-		Height:    740,
+		Height:    780,
 		MinWidth:  1000,
-		MinHeight: 620,
+		MinHeight: 640,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 12, G: 15, B: 18, A: 1},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		Bind: []interface{}{
 			app,
 		},

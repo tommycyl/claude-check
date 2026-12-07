@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -42,7 +43,10 @@ type Report struct {
 	Items             []CheckItem `json:"items"`
 	IP                *IPInfo     `json:"ip"`
 	Proxy             string      `json:"proxy"`
+	ProxyMode         string      `json:"proxyMode"`
+	ProxyError        string      `json:"proxyError,omitempty"`
 	Platform          string      `json:"platform"`
+	Version           string      `json:"version"`
 	IsAdmin           bool        `json:"isAdmin"`
 	NeedAdminRelaunch bool        `json:"needAdminRelaunch"`
 	HasBackup         bool        `json:"hasBackup"`
@@ -60,21 +64,23 @@ type ClientProbe struct {
 	WebGLVendor   string   `json:"webglVendor"`
 	WebGLRenderer string   `json:"webglRenderer"`
 	CanvasHash    string   `json:"canvasHash"`
+	CustomProxy   string   `json:"customProxy"`
 }
 
 type IPInfo struct {
-	IP          string `json:"ip"`
-	Country     string `json:"country"`
-	CountryCode string `json:"countryCode"`
-	Region      string `json:"region"`
-	City        string `json:"city"`
-	Timezone    string `json:"timezone"`
-	ISP         string `json:"isp"`
-	Org         string `json:"org"`
-	AS          string `json:"as"`
-	Hosting     bool   `json:"hosting"`
-	Proxy       bool   `json:"proxy"`
-	Mobile      bool   `json:"mobile"`
+	IP          string  `json:"ip"`
+	Country     string  `json:"country"`
+	CountryCode string  `json:"countryCode"`
+	Region      string  `json:"region"`
+	City        string  `json:"city"`
+	Timezone    string  `json:"timezone"`
+	ISP         string  `json:"isp"`
+	Org         string  `json:"org"`
+	AS          string  `json:"as"`
+	Hosting     bool    `json:"hosting"`
+	Proxy       bool    `json:"proxy"`
+	Mobile      bool    `json:"mobile"`
+	Risk        *IPRisk `json:"risk,omitempty"`
 }
 
 type geoIP struct {
@@ -102,14 +108,37 @@ type langState struct {
 }
 
 type checker struct {
-	client *http.Client
-	proxy  string
+	client    *http.Client
+	proxyFn   func(*http.Request) (*url.URL, error)
+	proxy     string
+	proxyMode string
+	proxyErr  string
 }
 
-func newChecker() *checker {
-	pf, p := systemProxy()
+func newChecker(customProxy string) *checker {
+	mode := "auto"
+	proxyErr := ""
+	var pf func(*http.Request) (*url.URL, error)
+	var p string
+	if strings.TrimSpace(customProxy) != "" {
+		cpf, cp, err := parseProxySpec(customProxy)
+		if err != nil {
+			proxyErr = err.Error()
+		} else if cpf != nil {
+			pf, p, mode = cpf, cp, "custom"
+		}
+	}
+	if pf == nil {
+		pf, p = systemProxy()
+	}
 	tr := &http.Transport{Proxy: pf, DisableKeepAlives: true}
-	return &checker{client: &http.Client{Transport: tr, Timeout: 10 * time.Second}, proxy: p}
+	return &checker{
+		client:    &http.Client{Transport: tr, Timeout: 10 * time.Second},
+		proxyFn:   pf,
+		proxy:     p,
+		proxyMode: mode,
+		proxyErr:  proxyErr,
+	}
 }
 
 func (c *checker) getJSON(url string, v any) error {
@@ -288,26 +317,37 @@ func geoLabel(g geoIP) string {
 // ---------- 评估 ----------
 
 func (a *App) runCheck(p ClientProbe) *Report {
-	c := newChecker()
+	a.setCustomProxy(p.CustomProxy)
+	c := newChecker(p.CustomProxy)
 	var (
 		wg       sync.WaitGroup
 		ip       *IPInfo
 		ipErr    error
+		ipRisk   *IPRisk
 		leak     *dnsLeak
 		leakErr  error
+		v6Res    *ipv6ProbeResult
+		aiRes    []aiServiceStatus
 		tz       *tzState
 		tzErr    error
 		lang     *langState
 		langErr  error
 		adapters []adapterDNS
 	)
-	wg.Add(5)
+	wg.Add(8)
 	go func() { defer wg.Done(); ip, ipErr = c.lookupIP() }()
+	go func() { defer wg.Done(); ipRisk = c.lookupIPRisk() }()
 	go func() { defer wg.Done(); leak, leakErr = c.dnsLeakTest() }()
+	go func() { defer wg.Done(); v6Res = c.probeIPv6() }()
+	go func() { defer wg.Done(); aiRes = c.probeAIServices() }()
 	go func() { defer wg.Done(); tz, tzErr = getTzState() }()
 	go func() { defer wg.Done(); lang, langErr = getLangState() }()
 	go func() { defer wg.Done(); adapters, _ = getAdapterDNS() }()
 	wg.Wait()
+
+	if ip != nil && ipRisk != nil {
+		ip.Risk = ipRisk
+	}
 
 	a.mu.Lock()
 	if ip != nil {
@@ -318,7 +358,9 @@ func (a *App) runCheck(p ClientProbe) *Report {
 	bk := loadBackup()
 	items := []CheckItem{
 		evalIP(ip, ipErr),
+		evalAI(aiRes),
 		evalDNS(ip, leak, leakErr, adapters, c.proxy),
+		evalIPv6(ip, v6Res),
 		evalTZ(ip, tz, tzErr, p),
 		evalLang(ip, lang, langErr, p),
 		evalWebRTC(ip, p),
@@ -344,8 +386,8 @@ func (a *App) runCheck(p ClientProbe) *Report {
 		score = int(math.Round(float64(total) * 100 / float64(max)))
 	}
 	return &Report{
-		Score: score, Items: items, IP: ip, Proxy: c.proxy,
-		Platform: runtime.GOOS, IsAdmin: isAdmin(), NeedAdminRelaunch: needAdminRelaunch(),
+		Score: score, Items: items, IP: ip, Proxy: c.proxy, ProxyMode: c.proxyMode, ProxyError: c.proxyErr,
+		Platform: runtime.GOOS, Version: appVersion, IsAdmin: isAdmin(), NeedAdminRelaunch: needAdminRelaunch(),
 		HasBackup: !bk.empty(), CheckedAt: time.Now().Format("2006-01-02 15:04:05"),
 	}
 }
@@ -369,12 +411,31 @@ func evalIP(ip *IPInfo, err error) CheckItem {
 		{"ISP", ip.ISP},
 		{"时区", ip.Timezone},
 	}
+	if ip.Risk != nil {
+		it.Details = append(it.Details, KV{"风险标记", strings.Join(ip.Risk.tags(), " · ")})
+		if ip.Risk.CompanyType != "" || ip.Risk.ASNType != "" {
+			it.Details = append(it.Details, KV{"机构/ASN 类型", strings.Trim(ip.Risk.CompanyType+" / "+ip.Risk.ASNType, " /")})
+		}
+		if ip.Risk.AbuserLabel != "" {
+			it.Details = append(it.Details, KV{"滥用评分", ip.Risk.AbuserLabel})
+		}
+	}
+
+	isTor := ip.Risk != nil && ip.Risk.IsTor
+	isDC := ip.Hosting || isCloud || (ip.Risk != nil && ip.Risk.IsDatacenter)
+	isProxyOrVPN := ip.Proxy || (ip.Risk != nil && (ip.Risk.IsVPN || ip.Risk.IsProxy))
+	isAbuser := ip.Risk != nil && ip.Risk.IsAbuser
+
 	switch {
 	case strings.EqualFold(ip.CountryCode, "CN"):
 		it.Status, it.Risk, it.Score = "fail", "高", 0
 		it.Current = "中国大陆IP · " + ip.ISP
 		it.Reason = "出口没有经过代理，目标网站看到的就是你的真实位置"
-	case ip.Hosting || isCloud:
+	case isTor:
+		it.Status, it.Risk, it.Score = "fail", "高", 0
+		it.Current = "Tor 出口节点 · " + ip.ISP
+		it.Reason = "Tor 出口通常会被 AI 与风控系统直接拦截"
+	case isDC:
 		name := cloud
 		if name == "" {
 			name = ip.Org
@@ -382,10 +443,14 @@ func evalIP(ip *IPInfo, err error) CheckItem {
 		it.Status, it.Risk, it.Score = "warn", "中", 10
 		it.Current = fmt.Sprintf("%s 机房IP（%s）", name, asn)
 		it.Reason = "机房IP比住宅IP更容易被认成代理，需要更换住宅/ISP 代理线路"
-	case ip.Proxy:
+	case isProxyOrVPN:
 		it.Status, it.Risk, it.Score = "warn", "中", 10
 		it.Current = "已被标记为代理/VPN · " + ip.ISP
 		it.Reason = "该IP在公开库中被标记为代理出口"
+	case isAbuser:
+		it.Status, it.Risk, it.Score = "warn", "中", 8
+		it.Current = "历史滥用记录较高 · " + ip.ISP
+		it.Reason = "风险库记录该IP段滥用比例偏高，容易触发验证或封控"
 	default:
 		kind := "住宅IP"
 		if ip.Mobile {
@@ -401,10 +466,16 @@ func evalIP(ip *IPInfo, err error) CheckItem {
 func evalDNS(ip *IPInfo, leak *dnsLeak, err error, adapters []adapterDNS, proxyHost string) CheckItem {
 	const max = 25
 	var local []KV
-	kind, _, _ := detectActiveProxyClient(proxyHost)
-	switch kind {
+	client := detectActiveClient(proxyHost)
+	switch client.Kind {
 	case "clash-verge":
 		local = append(local, KV{"代理客户端", "Clash Verge Rev（点击修改将直接更新 DNS 覆写）"})
+	case "mihomo-party":
+		local = append(local, KV{"代理客户端", "Mihomo Party（点击修改将直接更新 DNS 配置）"})
+	case "clash-nyanpasu":
+		local = append(local, KV{"代理客户端", "Clash Nyanpasu（点击修改将直接更新 DNS 配置）"})
+	case "flclash":
+		local = append(local, KV{"代理客户端", "FlClash（点击修改将直接更新 DNS 配置）"})
 	case "v2rayn":
 		local = append(local, KV{"代理客户端", "v2rayN（点击修改将更新 guiNConfig.json 并重启生效）"})
 	}

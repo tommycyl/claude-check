@@ -1,17 +1,52 @@
 import './style.css';
-import {RunCheck, FixItem, RestoreItem, RestoreAll, GetBackupInfo, NeedAdminRelaunch, RelaunchAsAdmin} from '../wailsjs/go/main/App';
+import {
+    RunCheck, FixItem, RestoreItem, RestoreAll,
+    GetBackupInfo, GetRunningBrowsers, NeedAdminRelaunch, RelaunchAsAdmin,
+    ConfirmClose, CheckUpdate, OpenURL
+} from '../wailsjs/go/main/App';
+import {EventsOn} from '../wailsjs/runtime/runtime';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 const ARC = 395.8;
 const COLORS = {pass: 'var(--pass)', warn: 'var(--warn)', fail: 'var(--fail)', unknown: 'var(--unknown)'};
-const PLACEHOLDER = ['出口IP类型', 'DNS 泄露', '时区', '语言', 'WebRTC', 'Canvas/WebGL 指纹'];
+const PLACEHOLDER = ['出口IP类型', 'AI 服务连通性', 'DNS 泄露', 'IPv6 泄露', '时区', '语言', 'WebRTC', 'Canvas/WebGL 指纹'];
+
+const LS_PROXY = 'claudeCheckProxy';
+const LS_RESTART = 'claudeCheckRestartBrowsers';
 
 let report = null;
+let backupInfo = null;
+let updateInfo = null;
+let lastProxySent = '';
+let modalActive = false;
 const openRows = new Set();
 
-/* ---------- 浏览器侧探测（WebView2 = Chromium，JS 能读到的就是网站能读到的） ---------- */
+/* ---------- 持久化偏好 ---------- */
+
+$('proxyInput').value = localStorage.getItem(LS_PROXY) || '';
+$('chkRestartBrowsers').checked = localStorage.getItem(LS_RESTART) !== 'false';
+lastProxySent = $('proxyInput').value.trim();
+
+$('proxyInput').addEventListener('input', () => {
+    localStorage.setItem(LS_PROXY, $('proxyInput').value.trim());
+});
+$('chkRestartBrowsers').addEventListener('change', () => {
+    localStorage.setItem(LS_RESTART, $('chkRestartBrowsers').checked ? 'true' : 'false');
+});
+$('proxyInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        runCheck();
+    }
+});
+$('proxyInput').addEventListener('blur', () => {
+    const cur = $('proxyInput').value.trim();
+    if (cur !== lastProxySent) runCheck();
+});
+
+/* ---------- 浏览器侧探测 ---------- */
 
 function probeWebRTC(timeout = 4000) {
     return new Promise((resolve) => {
@@ -72,6 +107,8 @@ function canvasHash() {
 
 async function collectProbe() {
     const [rtc, gl] = await Promise.all([probeWebRTC(), Promise.resolve(probeWebGL())]);
+    const customProxy = $('proxyInput').value.trim();
+    lastProxySent = customProxy;
     return {
         language: navigator.language || '',
         languages: [...(navigator.languages || [])],
@@ -82,6 +119,7 @@ async function collectProbe() {
         webglVendor: gl.vendor || '',
         webglRenderer: gl.renderer || '',
         canvasHash: canvasHash(),
+        customProxy,
     };
 }
 
@@ -117,13 +155,13 @@ function setGauge(score) {
     requestAnimationFrame(step);
 }
 
-function renderIP(ip, proxy) {
+function renderIP(ip, proxy, proxyMode) {
     if (!ip) { $('ipcard').innerHTML = ''; return; }
     const rows = [
         ['出口IP', ip.ip],
         ['位置', [ip.country, ip.region, ip.city].filter(Boolean).join(' ')],
         ['ASN', ip.as],
-        ['系统代理', proxy || '未开启'],
+        [proxyMode === 'custom' ? '手动代理' : '系统代理', proxy || '未开启'],
     ];
     $('ipcard').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
 }
@@ -152,7 +190,7 @@ function opsHTML(it) {
 function renderRows(items) {
     $('rows').classList.remove('scanning');
     $('rows').innerHTML = items.map((it, i) => `
-        <div class="row st-${it.status} ${openRows.has(it.id) ? 'open' : ''}" data-id="${it.id}" style="animation-delay:${i * 60}ms">
+        <div class="row st-${it.status} ${openRows.has(it.id) ? 'open' : ''}" data-id="${it.id}" style="animation-delay:${i * 50}ms">
             <div class="row-main">
                 <div class="name"><i class="dot"></i>${esc(it.name)}</div>
                 <div class="current">${esc(it.current)}</div>
@@ -167,7 +205,7 @@ function renderRows(items) {
 function renderScanning() {
     $('rows').classList.add('scanning');
     $('rows').innerHTML = PLACEHOLDER.map((n, i) => `
-        <div class="row st-unknown" style="animation-delay:${i * 40}ms">
+        <div class="row st-unknown" style="animation-delay:${i * 35}ms">
             <div class="row-main">
                 <div class="name"><i class="dot"></i>${n}</div>
                 <div class="current" style="color:var(--dim)">检测中</div>
@@ -176,19 +214,115 @@ function renderScanning() {
         </div>`).join('');
 }
 
+function renderFooter() {
+    const foot = $('foot');
+    if (!report) { foot.innerHTML = ''; return; }
+    const envLabel = report.platform === 'darwin' ? 'macOS' : (report.isAdmin ? '管理员' : '普通权限');
+    let html = `<span>${esc(report.checkedAt)}</span><span>${envLabel}</span>`;
+    if (updateInfo?.hasUpdate) {
+        html += `<button class="update-pill" id="btnUpdate">新版本 v${esc(updateInfo.latestVersion)} ↗</button>`;
+    }
+    foot.innerHTML = html;
+    if (updateInfo?.hasUpdate) {
+        $('btnUpdate').onclick = () => OpenURL(updateInfo.releaseUrl).catch(handleError);
+    }
+}
+
+function updateActionButtons() {
+    $('btnRestoreAll').disabled = !backupInfo?.hasBackup;
+}
+
 async function renderBackup() {
-    const info = await GetBackupInfo();
-    $('btnRestoreAll').disabled = !info.hasBackup;
+    backupInfo = await GetBackupInfo();
+    updateActionButtons();
     const box = $('backup');
-    if (!info.hasBackup) { box.classList.add('hidden'); return; }
+    if (!backupInfo.hasBackup) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
-    box.innerHTML = (info.items || []).map((kv) => `<div><b>${esc(kv.label)}</b><span>${esc(kv.value)}</span></div>`).join('');
-    box.title = info.path;
+    box.innerHTML = (backupInfo.items || []).map((kv) => `<div><b>${esc(kv.label)}</b><span>${esc(kv.value)}</span></div>`).join('');
+    box.title = backupInfo.path;
 }
 
 async function renderAdmin() {
     $('btnAdmin').classList.toggle('hidden', !(await NeedAdminRelaunch()));
 }
+
+/* ---------- 模态弹窗与浏览器确认 ---------- */
+
+function showModal(title, body, buttons) {
+    return new Promise((resolve) => {
+        if (modalActive) return resolve(null);
+        modalActive = true;
+        $('modalTitle').textContent = title;
+        $('modalBody').textContent = body;
+        const box = $('modalActions');
+        box.innerHTML = '';
+        const close = (val) => {
+            modalActive = false;
+            $('modalOverlay').classList.add('hidden');
+            window.removeEventListener('keydown', onKey);
+            resolve(val);
+        };
+        const onKey = (e) => {
+            if (e.key === 'Escape') {
+                const cancelBtn = buttons[buttons.length - 1];
+                close(cancelBtn ? cancelBtn.value : null);
+            }
+        };
+        buttons.forEach((b) => {
+            const el = document.createElement('button');
+            el.className = b.cls || 'btn ghost';
+            el.textContent = b.label;
+            el.onclick = () => close(b.value);
+            box.appendChild(el);
+        });
+        window.addEventListener('keydown', onKey);
+        $('modalOverlay').classList.remove('hidden');
+    });
+}
+
+async function confirmBrowserAction(needsBrowser, actionLabel) {
+    if (!needsBrowser) return {ok: true, restart: false};
+    if (!$('chkRestartBrowsers').checked) return {ok: true, restart: false};
+    const running = await GetRunningBrowsers();
+    if (!running || running.length === 0) return {ok: true, restart: true};
+
+    const res = await showModal(
+        '同步重启浏览器',
+        `${running.join('、')} 正在运行，${actionLabel}需要关闭并重新打开以使配置立即生效。`,
+        [
+            {label: '重启并继续', cls: 'btn fix', value: {ok: true, restart: true}},
+            {label: '跳过运行中浏览器', cls: 'btn ghost', value: {ok: true, restart: false}},
+            {label: '取消', cls: 'btn ghost', value: {ok: false, restart: false}},
+        ]
+    );
+    return res || {ok: false, restart: false};
+}
+
+EventsOn('confirm-close', async () => {
+    if (modalActive) return;
+    const action = await showModal(
+        '尚有未恢复的配置修改',
+        '你在本次或之前的会话中修改过系统/代理配置，建议在退出前恢复。',
+        [
+            {label: '恢复原配置并退出', cls: 'btn fix', value: 'restore'},
+            {label: '保留修改直接退出', cls: 'btn ghost', value: 'keep'},
+            {label: '取消', cls: 'btn ghost', value: 'cancel'},
+        ]
+    );
+    if (action === 'restore') {
+        try {
+            await ConfirmClose(true, $('chkRestartBrowsers').checked);
+        } catch (e) {
+            handleError(e);
+        }
+    } else if (action === 'keep') {
+        try {
+            await ConfirmClose(false, false);
+        } catch (e) {
+            handleError(e);
+        }
+    }
+});
 
 /* ---------- 交互 ---------- */
 
@@ -226,19 +360,21 @@ async function runCheck() {
     try {
         const probe = await collectProbe();
         report = await RunCheck(probe);
+        if (report.version) $('ver').textContent = 'v' + report.version;
         setGauge(report.score);
-        renderIP(report.ip, report.proxy);
+        renderIP(report.ip, report.proxy, report.proxyMode);
         renderRows(report.items);
-        const envLabel = report.platform === 'darwin' ? 'macOS' : (report.isAdmin ? '管理员' : '普通权限');
-        $('foot').innerHTML = `<span>${esc(report.checkedAt)}</span><span>${envLabel}</span>`;
+        renderFooter();
+        if (report.proxyError) toast(report.proxyError, true);
     } catch (e) {
         handleError(e);
         $('rows').innerHTML = '<div class="empty">检测失败</div>';
     } finally {
         btn.disabled = false;
         btn.textContent = '重新检测';
-        renderBackup();
-        renderAdmin();
+        await renderBackup();
+        await renderAdmin();
+        updateActionButtons();
     }
 }
 
@@ -247,26 +383,36 @@ async function withBusy(btn, fn) {
     btn.classList.add('busy');
     try {
         const msg = await fn();
-        toast(msg);
+        if (msg) toast(msg);
         await runCheck();
     } catch (e) {
         handleError(e);
         document.querySelectorAll('.btn').forEach((b) => (b.disabled = false));
-        renderBackup();
+        await renderBackup();
+        updateActionButtons();
     } finally {
         btn.classList.remove('busy');
     }
 }
 
-$('rows').addEventListener('click', (e) => {
+$('rows').addEventListener('click', async (e) => {
     const fix = e.target.closest('[data-fix]');
     const restore = e.target.closest('[data-restore]');
     if (fix) {
         const id = fix.dataset.fix;
         const sel = fix.parentElement.querySelector('select');
-        return withBusy(fix, () => FixItem(id, sel ? sel.value : ''));
+        const needsBrowser = id === 'timezone' || id === 'language';
+        const choice = await confirmBrowserAction(needsBrowser, '修改此项');
+        if (!choice.ok) return;
+        return withBusy(fix, () => FixItem(id, sel ? sel.value : '', choice.restart));
     }
-    if (restore) return withBusy(restore, () => RestoreItem(restore.dataset.restore));
+    if (restore) {
+        const id = restore.dataset.restore;
+        const needsBrowser = id === 'timezone' || id === 'language';
+        const choice = await confirmBrowserAction(needsBrowser, '恢复此项');
+        if (!choice.ok) return;
+        return withBusy(restore, () => RestoreItem(id, choice.restart));
+    }
     if (e.target.closest('select')) return;
     const row = e.target.closest('.row[data-id]');
     if (row) {
@@ -276,10 +422,23 @@ $('rows').addEventListener('click', (e) => {
 });
 
 $('btnCheck').onclick = runCheck;
-$('btnRestoreAll').onclick = (e) => withBusy(e.currentTarget, () => RestoreAll());
+
+$('btnRestoreAll').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const needsBrowser = Boolean(backupInfo?.items?.some((kv) => kv.label.startsWith('时区') || kv.label.startsWith('语言')));
+    const choice = await confirmBrowserAction(needsBrowser, '一键恢复');
+    if (!choice.ok) return;
+    return withBusy(btn, () => RestoreAll(choice.restart));
+};
+
 $('btnAdmin').onclick = () => RelaunchAsAdmin().catch(handleError);
 
 initGauge();
 renderBackup();
 renderAdmin();
-runCheck();
+runCheck().then(() => {
+    CheckUpdate().then((info) => {
+        updateInfo = info;
+        renderFooter();
+    }).catch(() => {});
+});
