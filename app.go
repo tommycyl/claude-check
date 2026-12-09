@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -17,11 +19,16 @@ type App struct {
 	lastIP      *IPInfo
 	customProxy string
 	allowClose  bool
+	lastUpdate  *UpdateInfo
+	updating    bool
 }
 
 func NewApp() *App { return &App{} }
 
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go cleanupOldUpdate()
+}
 
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
@@ -217,7 +224,79 @@ func prefixIf(s, p string) string {
 
 // CheckUpdate 检查 GitHub 最新版本
 func (a *App) CheckUpdate() UpdateInfo {
-	return checkForUpdate(a.getCustomProxy())
+	info := checkForUpdate(a.getCustomProxy())
+	if info.Error == "" {
+		a.mu.Lock()
+		cp := info
+		a.lastUpdate = &cp
+		a.mu.Unlock()
+	}
+	return info
+}
+
+// ApplyUpdate 下载并安装当前系统对应的最新 Release 更新包
+func (a *App) ApplyUpdate() error {
+	a.mu.Lock()
+	if a.updating {
+		a.mu.Unlock()
+		return errors.New("正在更新中，请稍候")
+	}
+	if a.lastUpdate == nil || !a.lastUpdate.HasUpdate || !a.lastUpdate.CanSelfUpdate || a.lastUpdate.AssetURL == "" {
+		a.mu.Unlock()
+		return errors.New("当前没有可自动安装的更新，请先检查更新或前往发布页下载")
+	}
+	info := *a.lastUpdate
+	a.updating = true
+	customProxy := a.customProxy
+	a.mu.Unlock()
+
+	success := false
+	defer func() {
+		a.mu.Lock()
+		a.updating = false
+		if success {
+			a.allowClose = true
+		}
+		a.mu.Unlock()
+	}()
+
+	c := newChecker(customProxy)
+	tr := &http.Transport{
+		Proxy:                 c.proxyFn,
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+
+	dlClient := &http.Client{
+		Transport: tr,
+		Timeout:   10 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("下载重定向次数过多")
+			}
+			if !isTrustedUpdateURL(req.URL.String()) {
+				return fmt.Errorf("拒绝跳转到非信任地址: %s", req.URL.Host)
+			}
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Minute)
+	defer cancel()
+
+	err := performSelfUpdate(ctx, dlClient, info, func(p UpdateProgress) {
+		runtime.EventsEmit(a.ctx, "update-progress", p)
+	})
+	if err != nil {
+		return err
+	}
+	success = true
+	a.mu.Lock()
+	a.allowClose = true
+	a.mu.Unlock()
+	runtime.Quit(a.ctx)
+	return nil
 }
 
 // OpenURL 用系统默认浏览器打开指定 https 链接

@@ -271,6 +271,12 @@ export namespace main {
 	    latestVersion: string;
 	    hasUpdate: boolean;
 	    releaseUrl: string;
+	    releaseNotes?: string;
+	    assetName?: string;
+	    assetUrl?: string;
+	    assetSize?: number;
+	    canSelfUpdate: boolean;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new UpdateInfo(source);
@@ -282,6 +288,12 @@ export namespace main {
 	        this.latestVersion = source["latestVersion"];
 	        this.hasUpdate = source["hasUpdate"];
 	        this.releaseUrl = source["releaseUrl"];
+	        this.releaseNotes = source["releaseNotes"];
+	        this.assetName = source["assetName"];
+	        this.assetUrl = source["assetUrl"];
+	        this.assetSize = source["assetSize"];
+	        this.canSelfUpdate = source["canSelfUpdate"];
+	        this.error = source["error"];
 	    }
 	}
 

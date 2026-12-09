@@ -59,21 +59,35 @@ body::before {
 
 .brand {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
+    gap: 8px;
     font-family: var(--display);
     font-weight: 700;
-    letter-spacing: .32em;
+    letter-spacing: .28em;
     font-size: 14px;
     color: var(--accent);
 }
-.brand small {
+.ver-btn {
+    border: 1px solid var(--line);
+    background: transparent;
+    padding: 2px 7px;
     font-family: var(--mono);
     font-size: 11px;
     font-weight: 400;
     letter-spacing: normal;
+    white-space: nowrap;
     color: var(--dim);
+    cursor: pointer;
+    transition: border-color .15s, color .15s, background .15s;
 }
+.ver-btn:hover:not(:disabled),
+.ver-btn.has-update {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(255,176,32,.08);
+}
+.ver-btn:disabled { cursor: default; opacity: .7; }
 
 .gauge {
     position: relative;
@@ -384,6 +398,47 @@ body::before {
     color: var(--dim);
     line-height: 1.6;
     font-size: 13px;
+}
+.modal-extra {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.release-notes {
+    max-height: 150px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+.progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.progress-bar {
+    height: 6px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    overflow: hidden;
+}
+.progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width .15s linear;
+}
+.progress-text {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--dim);
 }
 .modal-actions {
     display: flex;

@@ -2,7 +2,7 @@ import './style.css';
 import {
     RunCheck, FixItem, RestoreItem, RestoreAll,
     GetBackupInfo, GetRunningBrowsers, NeedAdminRelaunch, RelaunchAsAdmin,
-    ConfirmClose, CheckUpdate, OpenURL
+    ConfirmClose, CheckUpdate, ApplyUpdate, OpenURL
 } from '../wailsjs/go/main/App';
 import {EventsOn} from '../wailsjs/runtime/runtime';
 
@@ -214,17 +214,24 @@ function renderScanning() {
         </div>`).join('');
 }
 
+function renderVersionBtn() {
+    const has = Boolean(updateInfo?.hasUpdate);
+    $('ver').classList.toggle('has-update', has);
+    $('verHint').textContent = has ? '有更新' : '检查更新';
+}
+
 function renderFooter() {
+    renderVersionBtn();
     const foot = $('foot');
     if (!report) { foot.innerHTML = ''; return; }
     const envLabel = report.platform === 'darwin' ? 'macOS' : (report.isAdmin ? '管理员' : '普通权限');
     let html = `<span>${esc(report.checkedAt)}</span><span>${envLabel}</span>`;
     if (updateInfo?.hasUpdate) {
-        html += `<button class="update-pill" id="btnUpdate">新版本 v${esc(updateInfo.latestVersion)} ↗</button>`;
+        html += `<button class="update-pill" id="btnUpdate">新版本 v${esc(updateInfo.latestVersion)} · 更新</button>`;
     }
     foot.innerHTML = html;
     if (updateInfo?.hasUpdate) {
-        $('btnUpdate').onclick = () => OpenURL(updateInfo.releaseUrl).catch(handleError);
+        $('btnUpdate').onclick = () => openUpdateModal(updateInfo);
     }
 }
 
@@ -248,12 +255,20 @@ async function renderAdmin() {
 
 /* ---------- 模态弹窗与浏览器确认 ---------- */
 
+function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function showModal(title, body, buttons) {
     return new Promise((resolve) => {
         if (modalActive) return resolve(null);
         modalActive = true;
         $('modalTitle').textContent = title;
         $('modalBody').textContent = body;
+        $('modalExtra').innerHTML = '';
+        $('modalExtra').classList.add('hidden');
         const box = $('modalActions');
         box.innerHTML = '';
         const close = (val) => {
@@ -278,6 +293,105 @@ function showModal(title, body, buttons) {
         window.addEventListener('keydown', onKey);
         $('modalOverlay').classList.remove('hidden');
     });
+}
+
+function openUpdateModal(info) {
+    if (!info || !info.hasUpdate || modalActive) return;
+    modalActive = true;
+    let updatingNow = false;
+    let offProgress = null;
+
+    $('modalTitle').textContent = `发现新版本 v${info.latestVersion}`;
+    const sizeText = info.assetSize > 0 ? `（${formatBytes(info.assetSize)}）` : '';
+    $('modalBody').textContent = `当前 v${info.currentVersion} → 最新 v${info.latestVersion}${sizeText}`;
+
+    const extra = $('modalExtra');
+    extra.innerHTML = '';
+    if (info.releaseNotes) {
+        const pre = document.createElement('pre');
+        pre.className = 'release-notes';
+        pre.textContent = info.releaseNotes;
+        extra.appendChild(pre);
+    }
+    const progWrap = document.createElement('div');
+    progWrap.className = 'progress-wrap hidden';
+    progWrap.innerHTML = '<div class="progress-bar"><div class="progress-fill" id="updFill"></div></div><div class="progress-text" id="updText"></div>';
+    extra.appendChild(progWrap);
+    extra.classList.remove('hidden');
+
+    const box = $('modalActions');
+    box.innerHTML = '';
+
+    const closeModal = () => {
+        if (offProgress) { offProgress(); offProgress = null; }
+        modalActive = false;
+        extra.innerHTML = '';
+        extra.classList.add('hidden');
+        $('modalOverlay').classList.add('hidden');
+        window.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => {
+        if (e.key === 'Escape' && !updatingNow) closeModal();
+    };
+    window.addEventListener('keydown', onKey);
+
+    const setBtnsDisabled = (disabled) => {
+        box.querySelectorAll('button').forEach((b) => (b.disabled = disabled));
+    };
+
+    if (info.canSelfUpdate) {
+        const btnNow = document.createElement('button');
+        btnNow.className = 'btn primary';
+        btnNow.textContent = '立即更新';
+        btnNow.onclick = async () => {
+            updatingNow = true;
+            setBtnsDisabled(true);
+            btnNow.classList.add('busy');
+            progWrap.classList.remove('hidden');
+            $('updFill').style.width = '0%';
+            $('updText').textContent = '正在连接下载服务器…';
+
+            offProgress = EventsOn('update-progress', (p) => {
+                if (!p) return;
+                const pct = Math.max(0, Math.min(100, p.percent || 0));
+                $('updFill').style.width = `${pct}%`;
+                if (p.stage === 'downloading') {
+                    const sizeInfo = p.total > 0
+                        ? ` · ${formatBytes(p.downloaded)} / ${formatBytes(p.total)}`
+                        : (p.downloaded > 0 ? ` · ${formatBytes(p.downloaded)}` : '');
+                    $('updText').textContent = `下载中 ${pct}%${sizeInfo}`;
+                } else {
+                    $('updText').textContent = p.message || '正在处理…';
+                }
+            });
+
+            try {
+                await ApplyUpdate();
+            } catch (e) {
+                updatingNow = false;
+                btnNow.classList.remove('busy');
+                setBtnsDisabled(false);
+                if (offProgress) { offProgress(); offProgress = null; }
+                $('updText').textContent = '更新失败：' + String(e?.message ?? e);
+                handleError(e);
+            }
+        };
+        box.appendChild(btnNow);
+    }
+
+    const btnPage = document.createElement('button');
+    btnPage.className = info.canSelfUpdate ? 'btn ghost' : 'btn primary';
+    btnPage.textContent = '前往发布页';
+    btnPage.onclick = () => OpenURL(info.releaseUrl).catch(handleError);
+    box.appendChild(btnPage);
+
+    const btnLater = document.createElement('button');
+    btnLater.className = 'btn ghost';
+    btnLater.textContent = '稍后';
+    btnLater.onclick = () => { if (!updatingNow) closeModal(); };
+    box.appendChild(btnLater);
+
+    $('modalOverlay').classList.remove('hidden');
 }
 
 async function confirmBrowserAction(needsBrowser, actionLabel) {
@@ -360,7 +474,7 @@ async function runCheck() {
     try {
         const probe = await collectProbe();
         report = await RunCheck(probe);
-        if (report.version) $('ver').textContent = 'v' + report.version;
+        if (report.version) $('verNum').textContent = 'v' + report.version;
         setGauge(report.score);
         renderIP(report.ip, report.proxy, report.proxyMode);
         renderRows(report.items);
@@ -433,12 +547,45 @@ $('btnRestoreAll').onclick = async (e) => {
 
 $('btnAdmin').onclick = () => RelaunchAsAdmin().catch(handleError);
 
+$('ver').onclick = async () => {
+    const btn = $('ver');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    $('verHint').textContent = '检查中…';
+    try {
+        const info = await CheckUpdate();
+        if (info.error) {
+            toast('检查更新失败：' + info.error, true);
+            return;
+        }
+        updateInfo = info;
+        renderFooter();
+        if (info.hasUpdate) {
+            openUpdateModal(info);
+        } else {
+            toast('当前已是最新版本 v' + info.currentVersion);
+        }
+    } catch (e) {
+        toast('检查更新失败：' + String(e?.message ?? e), true);
+    } finally {
+        btn.disabled = false;
+        renderVersionBtn();
+    }
+};
+
 initGauge();
 renderBackup();
 renderAdmin();
 runCheck().then(() => {
     CheckUpdate().then((info) => {
+        if (!info || info.error) return;
         updateInfo = info;
         renderFooter();
+        if (info.hasUpdate) {
+            toast(`发现新版本 v${info.latestVersion}`, false, {
+                label: '查看更新',
+                run: () => openUpdateModal(info),
+            });
+        }
     }).catch(() => {});
 });
